@@ -581,10 +581,11 @@ class PayLine {
 }
 
 class Payslip {
-  const Payslip(this.month, this.paid, this.earnings, this.deductions, {this.final_ = true});
+  const Payslip(this.month, this.paid, this.earnings, this.deductions, {this.final_ = true, this.publishedAt});
   final String month, paid;
   final List<PayLine> earnings, deductions;
   final bool final_;
+  final DateTime? publishedAt;
   int get gross => earnings.fold(0, (a, b) => a + b.amount);
   int get cut => deductions.fold(0, (a, b) => a + b.amount);
   int get net => gross - cut;

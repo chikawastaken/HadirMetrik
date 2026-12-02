@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../api.dart';
 import '../data.dart';
 import '../main.dart';
+import '../models/salary_statement.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../visuals.dart';
@@ -179,223 +180,300 @@ class Pay extends StatefulWidget {
 }
 
 class _PayState extends State<Pay> {
-  static const slips = [payOct, paySep, payAug, payJul];
-  int i = 0;
-  Payslip get p => slips[i];
+  List<SalaryStatementSummary> _statements = const [];
+  SalaryStatementDetail? _detail;
+  bool _loading = true;
+  String? _error;
+  String? _detailError;
+  int _selected = 0;
+  int _listRequest = 0;
+  int _detailRequest = 0;
+
+  int get _currentIndex => _statements.isEmpty
+      ? 0
+      : (_selected >= _statements.length ? _statements.length - 1 : _selected);
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    final request = ++_listRequest;
+    setState(() {
+      _loading = true;
+      _error = null;
+      _statements = const [];
+      _detail = null;
+    });
+    try {
+      final data = await Api.salaryStatements();
+      final parsed = (data['statements'] as List? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(SalaryStatementSummary.fromJson)
+          .toList();
+      if (!mounted || request != _listRequest) return;
+      setState(() {
+        _loading = false;
+        _statements = parsed;
+        _selected = 0;
+      });
+      if (parsed.isNotEmpty) unawaited(_loadDetail(parsed.first.id));
+    } on ApiError catch (e) {
+      if (!mounted || request != _listRequest) return;
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
+    } catch (_) {
+      if (!mounted || request != _listRequest) return;
+      setState(() {
+        _loading = false;
+        _error = 'Respons slip gaji tidak valid.';
+      });
+    }
+  }
+
+  Future<void> _loadDetail(int id) async {
+    final request = ++_detailRequest;
+    setState(() {
+      _detailError = null;
+      _detail = null;
+    });
+    try {
+      final data = await Api.salaryStatement(id);
+      final raw = data['statement'];
+      if (raw is! Map<String, dynamic>) throw const FormatException('statement');
+      final detail = SalaryStatementDetail.fromJson(raw);
+      if (!mounted || request != _detailRequest) return;
+      setState(() {
+        _detail = detail;
+      });
+    } on ApiError catch (e) {
+      if (!mounted || request != _detailRequest) return;
+      setState(() {
+        _detailError = e.message;
+      });
+    } catch (_) {
+      if (!mounted || request != _detailRequest) return;
+      setState(() {
+        _detailError = 'Respons slip gaji tidak valid.';
+      });
+    }
+  }
+
+  void _select(int index) {
+    if (index < 0 || index >= _statements.length) return;
+    if (index == _selected && _detail != null) return;
+    setState(() => _selected = index);
+    unawaited(_loadDetail(_statements[index].id));
+  }
 
   void period() => showSheet(
         context,
         (ctx) => Column(mainAxisSize: MainAxisSize.min, children: [
           const SheetHead('Pilih periode'),
-          for (final (j, s) in slips.indexed)
+          for (final (j, s) in _statements.indexed)
             ListTile(
               contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-              title: Text(s.month, style: T.title),
-              subtitle: Text(s.paid, style: T.caption),
-              trailing: RadioDot(j == i),
+              title: Text(s.periodLabel, style: T.title),
+              subtitle: Text(s.payDateLabel, style: T.caption),
+              trailing: RadioDot(j == _currentIndex),
               onTap: () {
-                setState(() => i = j);
                 Navigator.pop(ctx);
+                _select(j);
               },
             ),
           gap12,
         ]),
       );
 
-  void lateSheet() => showSheet(
-        context,
-        (ctx) => Column(mainAxisSize: MainAxisSize.min, children: [
-          const SheetHead('Potongan keterlambatan', subtitle: 'Rp 25.000 per keterlambatan di atas 5 menit'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(children: [
-              for (final d in octDays.where((d) => d.lateMin > 0))
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: AppCard(
-                    color: C.sageSoft,
-                    child: Row(children: [
-                      const IconTile(LucideIcons.clock, tone: Tone.warning),
-                      gap12,
-                      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(tanggal(d.date).replaceAll(' 2026', ''), style: T.title), Text('Masuk ${d.inT} · terlambat ${d.lateMin} menit', style: T.caption)])),
-                      Text('-Rp 25.000', style: T.numS.copyWith(color: C.dangerText)),
-                    ]),
-                  ),
-                ),
-              Row(children: [Expanded(child: Text('Total potongan', style: T.title)), Text('-Rp 50.000', style: T.numM.copyWith(color: C.dangerText))]),
-              gap20,
-              Row(children: [
-                Expanded(
-                  child: Btn('Ajukan koreksi', kind: BtnKind.light, onTap: () {
-                    Navigator.pop(ctx);
-                    toast(context, 'Pengajuan koreksi dikirim ke Dimas Ardiansyah.', aboveNav: true);
-                  }),
-                ),
-                gap12,
-                Expanded(
-                  child: Btn('Buka Riwayat', onTap: () {
-                    Navigator.pop(ctx);
-                    push(context, const History());
-                  }),
-                ),
-              ]),
-            ]),
-          ),
-        ]),
-      );
-
-  void ask() {
-    var topic = 0;
-    showSheet(
-      context,
-      (ctx) => StatefulBuilder(
-        builder: (ctx, set) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SheetHead('Ajukan pertanyaan gaji', subtitle: 'Periode ${p.month}'),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Topik', style: T.title),
-              gap8,
-              ChipWrap(const ['Potongan', 'Lembur', 'Tunjangan', 'Pajak', 'Lainnya'], (j) => j == topic, (j) => set(() => topic = j)),
-              gap16,
-              const Field(label: 'Pertanyaan', hint: 'Contoh: lembur Sabtu 3 Okt belum masuk hitungan', maxLines: 4, maxLength: 300),
-              gap12,
-              Btn('Kirim ke HR', icon: LucideIcons.send, onTap: () {
-                Navigator.pop(ctx);
-                toast(context, 'Pertanyaan terkirim. HR biasanya menjawab dalam 1 hari kerja.', aboveNav: true);
-              }),
-            ]),
-          ),
-        ]),
-      ),
-    );
-  }
-
   Widget _lines(String title, List<PayLine> lines, int total, bool minus) => AppCard(
         child: Column(children: [
           CardTitle(title, trailing: '${minus ? '-' : '+'}${_money(total)}'),
-          for (final l in lines)
-            InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: l.label == 'Keterlambatan' && l.amount > 0 && i == 0 ? lateSheet : null,
-              child: Padding(
+          if (lines.isEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text('Tidak ada komponen.', style: T.caption),
+            )
+          else
+            for (final l in lines)
+              Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(children: [
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(l.label, style: T.bodyM),
-                      Text(l.note, style: T.small.copyWith(color: l.label == 'Keterlambatan' && i == 0 ? C.warningText : C.text3)),
+                      if (l.note.isNotEmpty) Text(l.note, style: T.small.copyWith(color: C.text3)),
                     ]),
                   ),
-                  Text(app.hideSalary ? '•••••' : num0(l.amount), style: T.numS.copyWith(color: minus && l.amount > 0 ? C.dangerText : C.text)),
-                  if (l.label == 'Keterlambatan' && l.amount > 0 && i == 0) const Icon(LucideIcons.chevronRight, size: 16, color: C.text3),
+                  Text(
+                    app.hideSalary ? '•••••' : num0(l.amount),
+                    style: T.numS.copyWith(color: minus && l.amount > 0 ? C.dangerText : C.text),
+                  ),
                 ]),
               ),
-            ),
         ]),
       );
+
+  List<Widget> _detailWidgets(SalaryStatementDetail detail) {
+    final p = detail.toPayslip();
+    final summary = detail.summary;
+    final prev = _currentIndex + 1 < _statements.length ? _statements[_currentIndex + 1] : null;
+    final diff = prev == null ? 0 : p.net - prev.netSalary.round();
+    final tunj = p.earnings.where((e) => e.label.toLowerCase().startsWith('tunjangan')).fold(0, (a, b) => a + b.amount);
+    final pokok = p.earnings.isEmpty ? 0 : p.earnings.first.amount;
+    final extra = p.gross - pokok - tunj;
+
+    return [
+      gap12,
+      AppCard(
+        color: C.primary,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Text('Take-home pay', style: T.caption.copyWith(color: Colors.white70)),
+            const Spacer(),
+            CircleBtn(
+              app.hideSalary ? LucideIcons.eyeOff : LucideIcons.eye,
+              size: 36,
+              bg: Colors.white.withValues(alpha: .14),
+              fg: Colors.white,
+              tooltip: app.hideSalary ? 'Tampilkan gaji' : 'Sembunyikan gaji',
+              onTap: app.toggleSalary,
+            ),
+          ]),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            child: Text(_money(p.net), key: ValueKey('${app.hideSalary}${summary.id}'), style: T.numXL.copyWith(color: Colors.white)),
+          ),
+          gap8,
+          if (prev != null && !app.hideSalary)
+            Row(children: [
+              Icon(diff >= 0 ? LucideIcons.trendingUp : LucideIcons.trendingDown, size: 14, color: C.mid),
+              gap4,
+              Text('${diff >= 0 ? 'Naik' : 'Turun'} ${rp(diff.abs())} dari ${prev.periodLabel.split(' ').first}', style: T.small.copyWith(color: C.mid)),
+            ]),
+          gap4,
+          Text(summary.payDateLabel, style: T.small.copyWith(color: Colors.white70)),
+        ]),
+      ),
+      if (p.gross > 0) ...[
+        const Overline('KOMPOSISI GAJI'),
+        AppCard(
+          child: Column(children: [
+            CardTitle('Bruto', trailing: _money(p.gross)),
+            StackBar([(pokok / p.gross, C.primary), (tunj / p.gross, C.mid), (extra / p.gross, C.warning)], height: 10),
+            gap12,
+            for (final (l, v, c) in [('Gaji Pokok', pokok, C.primary), ('Tunjangan', tunj, C.mid), ('Lembur & Bonus', extra, C.warning)])
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(children: [
+                  Container(width: 10, height: 10, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
+                  gap8,
+                  Expanded(child: Text(l, style: T.body)),
+                  Text(_money(v), style: T.numS),
+                ]),
+              ),
+            const Divider(height: 20),
+            Row(children: [Expanded(child: Text('Potongan', style: T.body)), Text('-${_money(p.cut)}', style: T.numS.copyWith(color: C.dangerText))]),
+          ]),
+        ),
+      ],
+      gap12,
+      _lines('Pendapatan', p.earnings, p.gross, false),
+      gap12,
+      _lines('Potongan', p.deductions, p.cut, true),
+      gap12,
+      AppCard(
+        color: C.accentSubtle,
+        child: Row(children: [
+          Expanded(child: Text('Take-home pay', style: T.h3.copyWith(color: C.accent))),
+          Text(_money(p.net), style: T.numM.copyWith(color: C.accent)),
+        ]),
+      ),
+      gap12,
+      Btn('Cara perhitungan gaji', kind: BtnKind.light, icon: LucideIcons.calculator, height: 48, onTap: () => _howTo(context)),
+      if (_statements.length > 1) ...[
+        const Overline('RIWAYAT SLIP'),
+        AppCard(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Divided([
+            for (final s in _statements.skip(1))
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () => push(context, SalarySlipScreen(s), root: true),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Row(children: [
+                    const IconTile(LucideIcons.receiptText),
+                    gap12,
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(s.periodLabel, style: T.title),
+                        Text(s.payDateLabel, style: T.small),
+                      ]),
+                    ),
+                    Text(_money(s.netSalary.round()), style: T.numS),
+                    const Icon(LucideIcons.chevronRight, size: 16, color: C.text3),
+                  ]),
+                ),
+              ),
+          ]),
+        ),
+      ],
+      gap16,
+    ];
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: app,
         builder: (context, _) {
-          final prev = i + 1 < slips.length ? slips[i + 1] : null;
-          final diff = prev == null ? 0 : p.net - prev.net;
-          final tunj = p.earnings.where((e) => e.label.startsWith('Tunjangan')).fold(0, (a, b) => a + b.amount);
-          final pokok = p.earnings.first.amount;
-          final extra = p.gross - pokok - tunj;
+          final summary = _statements.isEmpty ? null : _statements[_currentIndex];
           return Screen(
             inShell: true,
             header: PageHeader('Gaji', subtitle: '${app.profile?.employee.fullName ?? '-'} · ${app.profile?.employee.division?.name ?? '-'}', back: true, actions: [
               CircleBtn(LucideIcons.circleQuestionMark, tooltip: 'Cara perhitungan gaji', onTap: () => _howTo(context)),
             ]),
             children: [
-              Row(children: [
-                Expanded(child: PickerBox(value: p.month, icon: LucideIcons.calendar, onTap: period)),
-                gap12,
-                p.final_ ? const Pill('Final', icon: LucideIcons.circleCheck) : const Pill('Estimasi berjalan', icon: LucideIcons.hourglass, tone: Tone.warning),
-              ]),
-              gap12,
-              AppCard(
-                color: C.primary,
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Row(children: [
-                    Text(p.final_ ? 'Take-home pay' : 'Estimasi take-home pay', style: T.caption.copyWith(color: Colors.white70)),
-                    const Spacer(),
-                    CircleBtn(app.hideSalary ? LucideIcons.eyeOff : LucideIcons.eye, size: 36, bg: Colors.white.withValues(alpha: .14), fg: Colors.white, tooltip: app.hideSalary ? 'Tampilkan gaji' : 'Sembunyikan gaji', onTap: app.toggleSalary),
-                  ]),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 200),
-                    child: Text(_money(p.net), key: ValueKey('${app.hideSalary}$i'), style: T.numXL.copyWith(color: Colors.white)),
-                  ),
-                  gap8,
-                  if (prev != null && !app.hideSalary)
-                    Row(children: [
-                      Icon(diff >= 0 ? LucideIcons.trendingUp : LucideIcons.trendingDown, size: 14, color: C.mid),
-                      gap4,
-                      Text('${diff >= 0 ? 'Naik' : 'Turun'} ${rp(diff.abs())} dari ${prev.month.split(' ').first}', style: T.small.copyWith(color: C.mid)),
-                    ]),
-                  gap4,
-                  Text('${p.paid} ke BCA •••• 4417', style: T.small.copyWith(color: Colors.white70)),
-                ]),
-              ),
-              const Overline('KOMPOSISI GAJI'),
-              AppCard(
-                child: Column(children: [
-                  CardTitle('Bruto', trailing: _money(p.gross)),
-                  StackBar([(pokok / p.gross, C.primary), (tunj / p.gross, C.mid), (extra / p.gross, C.warning)], height: 10),
+              if (_loading)
+                const SkelList(n: 3, h: 120)
+              else if (_error != null)
+                EmptyState(
+                  icon: LucideIcons.cloudOff,
+                  title: 'Gagal memuat slip gaji',
+                  message: _error!,
+                  action: 'Muat ulang',
+                  onAction: _load,
+                )
+              else if (summary == null)
+                const EmptyState(
+                  icon: LucideIcons.receiptText,
+                  title: 'Belum ada slip gaji',
+                  message: 'Slip gaji akan muncul di sini setelah HR mempublikasikan periode penggajian.',
+                )
+              else ...[
+                Row(children: [
+                  Expanded(child: PickerBox(value: summary.periodLabel, icon: LucideIcons.calendar, onTap: period)),
                   gap12,
-                  for (final (l, v, c) in [('Gaji Pokok', pokok, C.primary), ('Tunjangan', tunj, C.mid), ('Lembur & Bonus', extra, C.warning)])
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Row(children: [
-                        Container(width: 10, height: 10, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
-                        gap8,
-                        Expanded(child: Text(l, style: T.body)),
-                        Text(_money(v), style: T.numS),
-                      ]),
-                    ),
-                  const Divider(height: 20),
-                  Row(children: [Expanded(child: Text('Potongan', style: T.body)), Text('-${_money(p.cut)}', style: T.numS.copyWith(color: C.dangerText))]),
+                  const Pill('Final', icon: LucideIcons.circleCheck),
                 ]),
-              ),
-              gap12,
-              _lines('Pendapatan', p.earnings, p.gross, false),
-              gap12,
-              _lines('Potongan', p.deductions, p.cut, true),
-              gap12,
-              AppCard(
-                color: C.accentSubtle,
-                child: Row(children: [
-                  Expanded(child: Text('Take-home pay', style: T.h3.copyWith(color: C.accent))),
-                  Text(_money(p.net), style: T.numM.copyWith(color: C.accent)),
-                ]),
-              ),
-              gap12,
-              Btn('Cara perhitungan gaji', kind: BtnKind.light, icon: LucideIcons.calculator, height: 48, onTap: () => _howTo(context)),
-              const Overline('RIWAYAT SLIP'),
-              AppCard(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                child: Divided([
-                  for (final s in slips.skip(1))
-                    InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => push(context, Slip(s), root: true),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        child: Row(children: [
-                          const IconTile(LucideIcons.receiptText),
-                          gap12,
-                          Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(s.month, style: T.title), Text(s.paid, style: T.small)])),
-                          Text(_money(s.net), style: T.numS),
-                          const Icon(LucideIcons.chevronRight, size: 16, color: C.text3),
-                        ]),
-                      ),
-                    ),
-                ]),
-              ),
-              gap16,
-              Btn('Ajukan pertanyaan gaji', kind: BtnKind.soft, icon: LucideIcons.messageCircleQuestionMark, onTap: ask),
+                if (_detailError != null) ...[
+                  gap12,
+                  Banner2(
+                    'Gagal memuat rincian',
+                    body: _detailError,
+                    tone: Tone.warning,
+                    icon: LucideIcons.cloudOff,
+                    onTap: () => _loadDetail(summary.id),
+                  ),
+                ],
+                if (_detail == null && _detailError == null)
+                  const SkelList(n: 2, h: 150)
+                else if (_detail != null)
+                  ..._detailWidgets(_detail!),
+              ],
             ],
           );
         },
@@ -404,14 +482,14 @@ class _PayState extends State<Pay> {
   void _howTo(BuildContext context) => showSheet(
         context,
         (ctx) => Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const SheetHead('Cara perhitungan gaji'),
+          const SheetHead('Cara membaca slip gaji'),
           Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
             child: Column(children: [
               for (final (n, t, d) in const [
-                ('1', 'Pendapatan', 'Gaji pokok ditambah tunjangan transport dan makan per hari hadir, lembur per jam, lalu bonus.'),
-                ('2', 'Potongan', 'BPJS dan PPh 21 sesuai aturan, ditambah Rp 25.000 untuk tiap keterlambatan di atas 5 menit.'),
-                ('3', 'Take-home', 'Pendapatan dikurangi potongan. Estimasi berubah setiap hari sampai slip final terbit.'),
+                ('1', 'Pendapatan', 'Gaji pokok, tunjangan, lembur, dan komponen lain yang sudah disetujui HR.'),
+                ('2', 'Potongan', 'BPJS, pajak, dan penyesuaian lain yang tercatat pada slip periode ini.'),
+                ('3', 'Take-home', 'Total pendapatan dikurangi potongan. Angka berasal dari slip final HR, bukan estimasi aplikasi.'),
               ])
                 Padding(
                   padding: const EdgeInsets.only(bottom: 14),
@@ -442,13 +520,9 @@ class Slip extends StatelessWidget {
             Text('${minus && v > 0 ? '-' : ''}${num0(v)}', style: T.numS.copyWith(fontWeight: bold ? FontWeight.w800 : null, color: minus && bold ? C.dangerText : C.text)),
           ]),
         );
-    final paidDay = p.paid.replaceFirst('Dibayar ', '');
+    final paidDay = p.paid.replaceFirst('Dibayar ', '').replaceFirst('Dijadwalkan ', '');
     return Screen(
       header: const TopBar('Slip Gaji'),
-      bottom: BottomActions([
-        Btn('Bagikan', kind: BtnKind.light, icon: LucideIcons.share2, onTap: () => toast(context, 'Tautan slip disalin.')),
-        Btn('Unduh PDF', icon: LucideIcons.download, onTap: () => toast(context, 'Slip_${p.month.replaceAll(' ', '_')}_HM-0247.pdf diunduh.', icon: LucideIcons.download)),
-      ]),
       children: [
         gap8,
         AppCard(
@@ -470,7 +544,7 @@ class Slip extends StatelessWidget {
               ('Nama', app.profile?.employee.fullName ?? '-'),
               ('ID karyawan', app.profile?.employee.employeeNumber ?? '-'),
               ('Jabatan', '${app.profile?.employee.jobTitle ?? '-'}, ${app.profile?.employee.division?.name ?? '-'}'),
-              ('Periode', '1 sampai ${p.month.startsWith('September') ? 30 : 31} ${p.month.split(' ').first.substring(0, 3)} 2026'),
+              ('Periode', p.month),
               ('Dibayar', paidDay),
             ])
               Padding(
@@ -498,7 +572,11 @@ class Slip extends StatelessWidget {
               ]),
             ),
             gap12,
-            Text('Ditransfer ke BCA •••• 4417 atas nama ${app.profile?.employee.fullName ?? 'Karyawan'}', style: T.caption),
+            Text('Slip ini diterbitkan oleh HR melalui HadirMetrik.', style: T.caption),
+            if (p.publishedAt != null) ...[
+              gap4,
+              Text('Dipublikasikan ${tanggal(p.publishedAt!.toLocal())}', style: T.caption),
+            ],
             gap16,
             Container(
               padding: const EdgeInsets.all(12),
@@ -506,13 +584,92 @@ class Slip extends StatelessWidget {
               child: Row(children: [
                 const Icon(LucideIcons.shieldCheck, color: C.accent, size: 20),
                 gap8,
-                Expanded(child: Text('Terverifikasi digital oleh HR · Sari Wulandari. Slip ini sah tanpa tanda tangan basah.', style: T.small)),
+                Expanded(
+                  child: Text(
+                    p.final_
+                        ? 'Slip final dan sudah dipublikasikan oleh HR. Data mengikuti komponen yang tersimpan di server.'
+                        : 'Slip ini masih estimasi dan belum dipublikasikan.',
+                    style: T.small,
+                  ),
+                ),
               ]),
             ),
           ]),
         ),
       ],
     );
+  }
+}
+
+class SalarySlipScreen extends StatefulWidget {
+  const SalarySlipScreen(this.statement, {super.key});
+  final SalaryStatementSummary statement;
+  @override
+  State<SalarySlipScreen> createState() => _SalarySlipScreenState();
+}
+
+class _SalarySlipScreenState extends State<SalarySlipScreen> {
+  SalaryStatementDetail? _detail;
+  bool _loading = true;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final data = await Api.salaryStatement(widget.statement.id);
+      final raw = data['statement'];
+      if (raw is! Map<String, dynamic>) throw const FormatException('statement');
+      final detail = SalaryStatementDetail.fromJson(raw);
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _detail = detail;
+      });
+    } on ApiError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = e.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Respons slip gaji tidak valid.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Screen(header: TopBar('Slip Gaji'), children: [SkelList(n: 3, h: 120)]);
+    }
+    final detail = _detail;
+    if (_error != null || detail == null) {
+      return Screen(
+        header: const TopBar('Slip Gaji'),
+        children: [
+          EmptyState(
+            icon: LucideIcons.cloudOff,
+            title: 'Gagal memuat slip',
+            message: _error ?? 'Slip gaji tidak tersedia.',
+            action: 'Muat ulang',
+            onAction: _load,
+          ),
+        ],
+      );
+    }
+    return Slip(detail.toPayslip());
   }
 }
 
@@ -841,7 +998,7 @@ class _NotifsState extends State<Notifs> {
       case NCat.revisi:
         push(context, TaskDetail(app.tasks[3]), root: true);
       case NCat.gaji:
-        push(context, const Slip(paySep), root: true);
+        push(context, const Pay(), root: true);
       case NCat.pengajuan:
         leaveTab.value = 1;
         Shell.go(3);
