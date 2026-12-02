@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../api.dart';
 import '../data.dart';
@@ -562,8 +563,10 @@ class _PayState extends State<Pay> {
 // ---------------------------------------------------------------- B09 slip
 
 class Slip extends StatelessWidget {
-  const Slip(this.p, {super.key});
+  const Slip(this.p, {super.key, this.onDownload, this.downloading = false});
   final Payslip p;
+  final VoidCallback? onDownload;
+  final bool downloading;
 
   @override
   Widget build(BuildContext context) {
@@ -648,6 +651,10 @@ class Slip extends StatelessWidget {
                 ),
               ]),
             ),
+            if (onDownload != null) ...[
+              gap12,
+              Btn('Unduh PDF', icon: LucideIcons.download, kind: BtnKind.soft, busy: downloading, onTap: onDownload),
+            ],
           ]),
         ),
       ],
@@ -656,8 +663,9 @@ class Slip extends StatelessWidget {
 }
 
 class SalarySlipScreen extends StatefulWidget {
-  const SalarySlipScreen(this.statement, {super.key});
+  const SalarySlipScreen(this.statement, {super.key, this.openUrl});
   final SalaryStatementSummary statement;
+  final Future<bool> Function(Uri url)? openUrl;
   @override
   State<SalarySlipScreen> createState() => _SalarySlipScreenState();
 }
@@ -665,6 +673,7 @@ class SalarySlipScreen extends StatefulWidget {
 class _SalarySlipScreenState extends State<SalarySlipScreen> {
   SalaryStatementDetail? _detail;
   bool _loading = true;
+  bool _downloadingPdf = false;
   String? _error;
 
   @override
@@ -703,6 +712,31 @@ class _SalarySlipScreenState extends State<SalarySlipScreen> {
     }
   }
 
+  Future<void> _downloadPdf() async {
+    if (_downloadingPdf) return;
+    setState(() => _downloadingPdf = true);
+    try {
+      final data = await Api.salaryStatementPdf(widget.statement.id);
+      final raw = data['url'];
+      final uri = raw is String ? Uri.tryParse(raw) : null;
+      if (uri == null) throw const FormatException('url');
+      final open = widget.openUrl ?? (url) => launchUrl(url, mode: LaunchMode.externalApplication);
+      final opened = await open(uri);
+      if (!mounted) return;
+      if (!opened) {
+        toast(context, 'Tidak bisa membuka PDF. Coba lagi.', isError: true, icon: LucideIcons.triangleAlert);
+      }
+    } on ApiError catch (e) {
+      if (!mounted) return;
+      toast(context, e.message, isError: true, icon: LucideIcons.triangleAlert);
+    } catch (_) {
+      if (!mounted) return;
+      toast(context, 'Tidak bisa menyiapkan PDF.', isError: true, icon: LucideIcons.triangleAlert);
+    } finally {
+      if (mounted) setState(() => _downloadingPdf = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -723,7 +757,11 @@ class _SalarySlipScreenState extends State<SalarySlipScreen> {
         ],
       );
     }
-    return Slip(detail.toPayslip());
+    return Slip(
+      detail.toPayslip(),
+      onDownload: detail.summary.isPublished ? _downloadPdf : null,
+      downloading: _downloadingPdf,
+    );
   }
 }
 

@@ -143,6 +143,49 @@ void main() {
     expect(find.textContaining('Dipublikasikan'), findsOneWidget);
   });
 
+  testWidgets('downloads a published slip through the signed PDF URL', (tester) async {
+    final summary = SalaryStatementSummary.fromJson(_summary());
+    Uri? opened;
+    final paths = <String>[];
+    Api.client = MockClient((request) async {
+      paths.add(request.url.path);
+      if (request.url.path == '/api/v1/salary-statements/17') {
+        return _json({
+          'success': true,
+          'data': {'statement': _detail()},
+        });
+      }
+      if (request.url.path == '/api/v1/salary-statements/17/pdf') {
+        return _json({
+          'success': true,
+          'data': {
+            'url': 'https://hadirmetrik.test/api/v1/salary-statements/17/pdf/download?signature=abc',
+            'expires_at': '2026-12-02T10:10:00+07:00',
+          },
+        });
+      }
+      return _json({'success': false, 'message': 'Tidak ditemukan.'}, 404);
+    });
+
+    await tester.pumpWidget(MaterialApp(
+      theme: buildTheme(),
+      home: SalarySlipScreen(summary, openUrl: (uri) async {
+        opened = uri;
+        return true;
+      }),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.scrollUntilVisible(find.text('Unduh PDF'), 300);
+    await tester.ensureVisible(find.text('Unduh PDF'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unduh PDF'));
+    await tester.pumpAndSettle();
+
+    expect(paths, contains('/api/v1/salary-statements/17/pdf'));
+    expect(opened, Uri.parse('https://hadirmetrik.test/api/v1/salary-statements/17/pdf/download?signature=abc'));
+  });
+
   testWidgets('shows an empty state when no slip has been published', (tester) async {
     Api.client = MockClient((request) async => _json({
           'success': true,
