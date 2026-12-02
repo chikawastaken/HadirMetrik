@@ -70,15 +70,7 @@ class AppState extends ChangeNotifier {
       faceTemplates.where((template) => template.isActive || template.isPending).firstOrNull ??
       latestFaceTemplate;
 
-  // Demo clock: the prototype day is Rabu, 7 Oktober 2026, starting 07.52.
-  DateTime _base = DateTime(2026, 10, 7, 7, 52);
-  DateTime _anchor = DateTime.now();
-  DateTime get now => _base.add(DateTime.now().difference(_anchor));
-  void setTime(int h, int m) {
-    _base = DateTime(2026, 10, 7, h, m);
-    _anchor = DateTime.now();
-    notifyListeners();
-  }
+  DateTime get now => DateTime.now();
 
   DateTime? clockIn, clockOut;
   double faceScore = 97.4;
@@ -102,6 +94,18 @@ class AppState extends ChangeNotifier {
   final payroll = seedPayroll();
   final newEmployees = <Person>[];
   final hrEmployees = <Person>[];
+
+  /// Name of the shift assigned to the signed-in employee.
+  String? shiftLabel;
+
+  Future<void> loadSchedule() async {
+    try {
+      final shift = (await Api.getSchedule())['shift'];
+      shiftLabel = shift is Map ? shift['name'] as String? : null;
+      notifyListeners();
+    } catch (_) {}
+  }
+
   int payrollStep = 1; // 0 Draft, 1 Ditinjau, 2 Disetujui, 3 Dipublikasikan
 
   int get unread => notifs.where((n) => !n.read).length;
@@ -116,6 +120,7 @@ class AppState extends ChangeNotifier {
       profile = EmployeeProfile.fromJson(res);
       notifyListeners();
     } catch (_) {}
+    await loadSchedule();
   }
 
   Future<void> fetchTasks() async {
