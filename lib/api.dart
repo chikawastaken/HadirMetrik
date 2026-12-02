@@ -418,6 +418,12 @@ class Api {
     return get('/approvals/requests$query');
   }
 
+  // ------------------------------------------------------------ Phase 7
+
+  static Future<Map<String, dynamic>> salaryStatements() => get('/salary-statements');
+
+  static Future<Map<String, dynamic>> salaryStatement(int id) => get('/salary-statements/$id');
+
   static Future<Map<String, dynamic>> hrApprovalDecision(
     int id, {
     required String decision,
