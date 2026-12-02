@@ -424,6 +424,8 @@ class Api {
 
   static Future<Map<String, dynamic>> salaryStatement(int id) => get('/salary-statements/$id');
 
+  static Future<Map<String, dynamic>> salaryStatementPdf(int id) => get('/salary-statements/$id/pdf');
+
   static Future<Map<String, dynamic>> hrApprovalDecision(
     int id, {
     required String decision,

@@ -67,6 +67,25 @@ void main() {
     expect(data['statement']['id'], 17);
   });
 
+  test('salaryStatementPdf asks for a signed URL for one statement', () async {
+    Api.client = MockClient((request) async {
+      expect(request.method, 'GET');
+      expect(request.url.path, '/api/v1/salary-statements/17/pdf');
+      return _json({
+        'success': true,
+        'data': {
+          'url': 'https://hadirmetrik.test/api/v1/salary-statements/17/pdf/download?signature=abc',
+          'expires_at': '2026-12-02T10:10:00+07:00',
+        },
+      });
+    });
+
+    final data = await Api.salaryStatementPdf(17);
+
+    expect(data['url'], contains('/salary-statements/17/pdf/download'));
+    expect(data['expires_at'], isNotNull);
+  });
+
   test('a 401 on the slip list notifies the global session expiry handler', () async {
     final expired = Completer<void>();
     Api.token = 'expired';
