@@ -231,6 +231,32 @@ class Api {
 
   static Future<Map<String, dynamic>> hrRevokeInvitation(int id) => delete('/hr/invitations/$id');
 
+  static Future<Map<String, dynamic>> hrEmployeeOptions() => get('/hr/employees/create-options');
+
+  static String _query(Map<String, String> params) =>
+      params.isEmpty ? '' : '?${Uri(queryParameters: params).query}';
+
+  static Future<Map<String, dynamic>> hrDashboardSummary({String? date, int? divisionId}) => get(
+        '/hr/dashboard/summary${_query({
+          if (date != null && date.isNotEmpty) 'date': date,
+          if (divisionId != null) 'division_id': divisionId.toString(),
+        })}',
+      );
+
+  static Future<Map<String, dynamic>> hrDashboardTrend({String? from, String? to, int? divisionId}) => get(
+        '/hr/dashboard/attendance-trend${_query({
+          if (from != null && from.isNotEmpty) 'from': from,
+          if (to != null && to.isNotEmpty) 'to': to,
+          if (divisionId != null) 'division_id': divisionId.toString(),
+        })}',
+      );
+
+  static Future<Map<String, dynamic>> hrDashboardApprovalQueue({int? divisionId}) => get(
+        '/hr/dashboard/approval-queue${_query({
+          if (divisionId != null) 'division_id': divisionId.toString(),
+        })}',
+      );
+
   // ------------------------------------------------------------ Phase 4
 
   /// Submits an enrollment attempt. The backend keeps it `pending` until a
