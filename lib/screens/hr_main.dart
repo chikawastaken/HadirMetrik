@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../api.dart';
 import '../data.dart';
 import '../main.dart';
+import '../models/hr_dashboard.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../visuals.dart';
@@ -49,15 +51,109 @@ class HrDashboard extends StatefulWidget {
 }
 
 class _HrDashboardState extends State<HrDashboard> {
-  int period = 0, div = 0, loc = 0, bar = 2;
+  int period = 0, div = 0;
   DateTimeRange? range;
+  List<Map<String, dynamic>> _divisions = [];
+  DashboardSummary? _summary;
+  AttendanceTrend? _trend;
+  ApprovalQueue? _queue;
+  String? _error;
+  bool _loading = true;
+  int _bar = 0;
 
-  static const _days = ['24', '25', '28', '29', '30', '1', '2', '5', '6', '7'];
-  static const _full = ['Kamis, 24 Sep', 'Jumat, 25 Sep', 'Senin, 28 Sep', 'Selasa, 29 Sep', 'Rabu, 30 Sep', 'Kamis, 1 Okt', 'Jumat, 2 Okt', 'Senin, 5 Okt', 'Selasa, 6 Okt', 'Rabu, 7 Okt'];
-  static const _late = <double>[6, 9, 14, 8, 6, 9, 11, 7, 8, 9];
+  static const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  static const _weekdays = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  DateTime get _today {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
+
+  int? get _divisionId {
+    if (div <= 0 || div > _divisions.length) return null;
+    final id = _divisions[div - 1]['id'];
+    return id is num ? id.toInt() : int.tryParse('${id ?? ''}');
+  }
+
+  String get _divisionName =>
+      div > 0 && div <= _divisions.length ? '${_divisions[div - 1]['name'] ?? 'Divisi'}' : 'Semua divisi';
+
+  (DateTime, DateTime) get _window {
+    if (range != null) return (range!.start, range!.end);
+    final today = _today;
+    return switch (period) {
+      1 => (today.subtract(const Duration(days: 6)), today),
+      2 => (DateTime(today.year, today.month, 1), today),
+      _ => (today, today),
+    };
+  }
+
+  static String _iso(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static String _longDate(DateTime? d) =>
+      d == null ? 'Tanggal belum tersedia' : '${_weekdays[d.weekday - 1]}, ${d.day} ${_months[d.month - 1]} ${d.year}';
+
+  static String _shortDate(DateTime? d) => d == null ? '' : '${d.day} ${_months[d.month - 1]}';
+
+  Future<void> _load() async {
+    final (from, to) = _window;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final result = await Future.wait([
+        Api.hrEmployeeOptions(),
+        Api.hrDashboardSummary(date: _iso(to), divisionId: _divisionId),
+        Api.hrDashboardTrend(from: _iso(from), to: _iso(to), divisionId: _divisionId),
+        Api.hrDashboardApprovalQueue(divisionId: _divisionId),
+      ]);
+
+      final options = result[0];
+      final rows = [
+        for (final row in (options['divisions'] as List? ?? const []))
+          (row as Map).cast<String, dynamic>(),
+      ];
+      final summary = DashboardSummary.fromJson(result[1]);
+      final trend = AttendanceTrend.fromJson(result[2]);
+      final queue = ApprovalQueue.fromJson(result[3]);
+
+      if (!mounted) return;
+      setState(() {
+        _divisions = rows;
+        if (div > _divisions.length) div = 0;
+        _summary = summary;
+        _trend = trend;
+        _queue = queue;
+        _bar = trend.days.isEmpty ? 0 : trend.days.length - 1;
+        _loading = false;
+      });
+    } on ApiError catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _error = error.message;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Periksa koneksi lalu coba lagi.';
+        _loading = false;
+      });
+    }
+  }
 
   void filter() {
-    var (r, d, l) = (range, div, loc);
+    var (r, d) = (range, div);
+    final names = ['Semua', for (final row in _divisions) '${row['name'] ?? 'Divisi'}'];
     showSheet(
       context,
       (ctx) => StatefulBuilder(
@@ -80,23 +176,23 @@ class _HrDashboardState extends State<HrDashboard> {
               gap16,
               Text('Divisi', style: T.title),
               gap8,
-              ChipWrap(const ['Semua', ...divisions], (i) => i == d, (i) => set(() => d = i)),
-              gap16,
-              Text('Lokasi', style: T.title),
-              gap8,
-              ChipWrap(const ['Semua lokasi', 'Kantor Pusat Yogyakarta', 'Gudang Kalasan'], (i) => i == l, (i) => set(() => l = i)),
+              ChipWrap(names, (i) => i == d, (i) => set(() => d = i)),
               gap20,
               Row(children: [
-                Expanded(child: Btn('Reset', kind: BtnKind.light, onTap: () => set(() => (r, d, l) = (null, 0, 0)))),
+                Expanded(child: Btn('Reset', kind: BtnKind.light, onTap: () => set(() => (r, d) = (null, 0)))),
                 gap12,
                 Expanded(
                   child: Btn('Terapkan', onTap: () {
+                    if (r != null && r!.duration.inDays > 30) {
+                      toast(ctx, 'Rentang maksimal 31 hari.', isError: true);
+                      return;
+                    }
                     setState(() {
                       range = r;
                       div = d;
-                      loc = l;
                     });
                     Navigator.pop(ctx);
+                    _load();
                   }),
                 ),
               ]),
@@ -107,216 +203,251 @@ class _HrDashboardState extends State<HrDashboard> {
     );
   }
 
-  void activitySheet() => showSheet(
-        context,
-        (ctx) => Column(mainAxisSize: MainAxisSize.min, children: [
-          const SheetHead('Notifikasi HR', subtitle: 'Hari ini'),
-          for (final (icon, tone, t, s) in _activity)
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 20),
-              leading: IconTile(icon, tone: tone, round: true),
-              title: Text(t, style: T.title),
-              subtitle: Text(s, style: T.caption),
-            ),
-          gap16,
-        ]),
-      );
+  void _queueSheet() {
+    final queue = _queue;
+    if (queue == null) return;
 
-  static const _activity = [
-    (LucideIcons.mapPinOff, Tone.danger, 'Fajar Nugroho terindikasi lokasi palsu', '08.47 · Gudang Kalasan'),
-    (LucideIcons.fileText, Tone.info, 'Maya Anggraini mengajukan Cuti Tahunan', '08.55 · 19 sampai 21 Okt'),
-    (LucideIcons.clipboardCheck, Tone.success, 'Rina Pratiwi mengirim bukti tugas', '09.12 · Update stok gudang Kalasan'),
-    (LucideIcons.mapPin, Tone.warning, 'Hendra Kusuma clock-in di luar area', '08.31 · 1,4 km dari Gudang Kalasan'),
-  ];
-
-  @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: app,
-        builder: (context, _) {
-          final k = [
-            (186, '86,9%', '+2,1%', 9, '4,2%', 5, '2,3%', 14, '6,5%'),
-            (182, '85,2%', '+1,4%', 11, '5,1%', 6, '2,8%', 15, '6,9%'),
-            (184, '86,1%', '+0,8%', 10, '4,6%', 5, '2,4%', 15, '6,9%'),
-          ][range != null ? 2 : period];
-          final scale = div == 0 ? 1.0 : const [.38, .22, .14, .1, .16][div - 1];
-          int s(int v) => (v * scale).round();
-          final inc = app.incidents;
-          return Screen(
-            inShell: true,
-            header: PageHeader('Dashboard', subtitle: 'Rabu, 7 Oktober 2026 · Halo, Sari', actions: [
-              CircleBtn(LucideIcons.bell, dot: true, tooltip: 'Notifikasi', onTap: activitySheet),
-              CircleBtn(LucideIcons.slidersHorizontal, dot: div + loc > 0 || range != null, tooltip: 'Filter', onTap: filter),
+    showSheet(
+      context,
+      (ctx) => Column(mainAxisSize: MainAxisSize.min, children: [
+        SheetHead('Antrean persetujuan', subtitle: '${queue.totals.all} item menunggu keputusan'),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              _queueSection(
+                'Koreksi presensi',
+                queue.totals.attendanceCorrections,
+                queue.attendanceCorrections,
+                LucideIcons.clock,
+                Tone.warning,
+                (item) => '${item.date ?? '-'}${item.reason == null ? '' : ' · ${item.reason}'}',
+              ),
+              _queueSection(
+                'Cuti dan izin',
+                queue.totals.leaveRequests,
+                queue.leaveRequests,
+                LucideIcons.plane,
+                Tone.info,
+                (item) => item.leaveLabel,
+              ),
+              _queueSection(
+                'Submission tugas',
+                queue.totals.taskSubmissions,
+                queue.taskSubmissions,
+                LucideIcons.clipboardCheck,
+                Tone.success,
+                (item) => item.taskTitle ?? 'Tugas',
+              ),
             ]),
-            children: [
-              Segmented(const ['Hari Ini', 'Minggu Ini', 'Bulan Ini'], range != null ? -1 : period, (i) => setState(() {
-                    period = i;
-                    range = null;
-                  })),
-              gap12,
-              Row(children: [
-                Pill(div == 0 ? 'Semua divisi' : divisions[div - 1], icon: LucideIcons.building2, tone: Tone.neutral),
-                if (range != null) ...[
-                  gap8,
-                  InkWell(
-                    onTap: () => setState(() => range = null),
-                    borderRadius: BorderRadius.circular(99),
-                    child: Pill(fmtRange(range!), icon: LucideIcons.x, tone: Tone.info),
-                  ),
-                ],
-                const Spacer(),
-                Container(width: 8, height: 8, decoration: const BoxDecoration(color: C.accent, shape: BoxShape.circle)),
-                gap4,
-                Text('Live · diperbarui 09.41', style: T.small),
-              ]),
-              gap12,
-              Loading(
-                token: (period, div, loc, range),
-                skeleton: const SkelList(n: 3, h: 120),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  for (final row in [
-                    [('Hadir', s(k.$1), '${k.$2} · ${k.$3}', Att.hadir), ('Terlambat', s(k.$4), k.$5, Att.terlambat)],
-                    [('Absen', s(k.$6), k.$7, Att.absen), ('Izin/Cuti', s(k.$8), k.$9, Att.cuti)],
-                  ]) ...[
-                    Row(children: [
-                      for (final (j, (l, v, sub, a)) in row.indexed) ...[
-                        if (j > 0) gap12,
-                        Expanded(
-                          child: AppCard(
-                            radius: 20,
-                            onTap: () => Shell.go(1),
-                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                              Row(children: [IconTile(a.icon, tone: a.tone, size: 32, round: true), const Spacer(), Text(l, style: T.caption)]),
-                              gap8,
-                              Text('$v', style: T.numL),
-                              Text(sub, style: T.small.copyWith(color: a == Att.hadir ? C.accent : C.text3)),
-                            ]),
-                          ),
-                        ),
-                      ],
-                    ]),
-                    gap12,
-                  ],
-                  if (inc.isNotEmpty)
-                    Banner2(
-                      '${inc.length} percobaan lokasi palsu hari ini',
-                      body: inc.map((i) => i.who.name).join(', '),
-                      tone: Tone.danger,
-                      icon: LucideIcons.shieldAlert,
-                      onTap: () => push(context, const LiveMonitor(tab: 2), root: true),
-                      trailing: const Icon(LucideIcons.chevronRight, size: 18, color: C.dangerText),
-                    )
-                  else
-                    const Banner2('Tidak ada kejadian keamanan', body: 'Semua clock-in hari ini lolos verifikasi.', tone: Tone.success, icon: LucideIcons.shieldCheck),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+          child: Btn('Buka Persetujuan', onTap: () {
+            Navigator.pop(ctx);
+            Shell.go(3);
+          }),
+        ),
+      ]),
+    );
+  }
+
+  Widget _queueSection(String title, int total, List<ApprovalItem> items, IconData icon, Tone tone, String Function(ApprovalItem) detail) =>
+      Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Text(title, style: T.title),
+            gap8,
+            Pill('$total', tone: tone),
+          ]),
+          gap4,
+          if (items.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text('Tidak ada item menunggu.', style: T.small),
+            )
+          else
+            for (final item in items)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(children: [
+                  IconTile(icon, tone: tone, size: 34, round: true),
                   gap12,
-                  AppCard(
-                    child: Column(children: [
-                      CardTitle('Tugas tim', icon: LucideIcons.clipboardCheck, action: 'Lihat semua', onAction: () => Shell.go(2)),
-                      gap8,
-                      Row(children: [_stat('42', 'Aktif'), _stat('6', 'Jatuh tempo hari ini', color: C.warningText), _stat('11', 'Menunggu review', color: C.infoText)]),
-                    ]),
-                  ),
-                  gap12,
-                  AppCard(
+                  Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      CardTitle('Tren keterlambatan', icon: LucideIcons.trendingUp, action: 'Detail', onAction: () => push(context, const LateTrend())),
-                      Text('24 Sep sampai 7 Okt · hari kerja', style: T.small),
-                      gap12,
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 180),
-                        child: Container(
-                          key: ValueKey(bar),
-                          width: double.infinity,
-                          padding: const EdgeInsets.all(10),
-                          decoration: BoxDecoration(color: C.toast, borderRadius: BorderRadius.circular(12)),
-                          child: Text(
-                            '${_full[bar]} · ${_late[bar].round()} terlambat · ${_late[bar] >= 8.7 ? '+' : ''}${((_late[bar] / 8.7 - 1) * 100).round()}% dari rata-rata 8,7',
-                            style: T.small.copyWith(color: Colors.white),
-                          ),
-                        ),
-                      ),
-                      gap8,
-                      Bars(_late, _days, highlight: 2, selected: bar, height: 100, onTap: (i) => setState(() => bar = i)),
-                    ]),
-                  ),
-                  gap12,
-                  AppCard(
-                    onTap: () => push(context, const WorkHours()),
-                    child: Column(children: [
-                      const CardTitle('Distribusi jam kerja', icon: LucideIcons.timer, trailing: 'Rata-rata 8,2 jam'),
-                      gap4,
-                      const StackBar([(.09, C.warning), (.75, C.accent), (.16, C.danger)], height: 10),
-                      gap12,
-                      for (final (l, n, p, c) in const [('< 7 jam', 18, '9%', C.warning), ('7 sampai 9 jam', 152, '75%', C.accent), ('> 9 jam', 32, '16%', C.danger)])
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 3),
-                          child: Row(children: [
-                            Container(width: 10, height: 10, decoration: BoxDecoration(color: c, shape: BoxShape.circle)),
-                            gap8,
-                            Expanded(child: Text(l, style: T.body)),
-                            Text('${s(n)} orang', style: T.numS),
-                            SizedBox(width: 44, child: Text(p, textAlign: TextAlign.right, style: T.small)),
-                          ]),
-                        ),
-                    ]),
-                  ),
-                  gap12,
-                  AppCard(
-                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const CardTitle('Kehadiran per divisi', icon: LucideIcons.grid3x3),
-                      gap4,
-                      Row(children: [const SizedBox(width: 92), for (final d in hariPendek.take(5)) Expanded(child: Center(child: Text(d, style: T.small)))]),
-                      gap4,
-                      for (final (name, vals) in const [
-                        ('Operasional', [96, 94, 97, 95, 92]),
-                        ('Penjualan', [84, 88, 90, 86, 81]),
-                        ('Keuangan', [98, 97, 99, 96, 95]),
-                        ('HR & GA', [100, 98, 100, 97, 96]),
-                        ('IT', [91, 93, 89, 94, 90]),
-                      ])
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 4),
-                          child: Row(children: [
-                            SizedBox(width: 92, child: Text(name, style: T.caption)),
-                            for (final v in vals)
-                              Expanded(
-                                child: Container(
-                                  height: 30,
-                                  margin: const EdgeInsets.symmetric(horizontal: 2),
-                                  alignment: Alignment.center,
-                                  decoration: BoxDecoration(
-                                    color: v >= 95 ? C.accent : (v >= 90 ? C.accent.withValues(alpha: .55) : (v >= 85 ? C.warning.withValues(alpha: .45) : C.danger.withValues(alpha: .55))),
-                                    borderRadius: BorderRadius.circular(8),
-                                  ),
-                                  child: Text('$v', style: T.small.copyWith(color: v >= 90 ? Colors.white : C.text, fontWeight: FontWeight.w700)),
-                                ),
-                              ),
-                          ]),
-                        ),
-                      gap8,
-                      const Legend([('95% ke atas', C.accent), ('90 sampai 94%', Color(0xFF7FA8A4)), ('85 sampai 89%', Color(0xFFFDC57B)), ('di bawah 85%', Color(0xFFE99D8D))]),
-                    ]),
-                  ),
-                  gap12,
-                  AppCard(
-                    child: Column(children: [
-                      const CardTitle('Aktivitas terbaru', icon: LucideIcons.activity),
-                      for (final (icon, tone, t, sub) in _activity)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 6),
-                          child: Row(children: [
-                            IconTile(icon, tone: tone, size: 36, round: true),
-                            gap12,
-                            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(t, style: T.bodyM), Text(sub, style: T.small)])),
-                          ]),
-                        ),
+                      Text(item.employeeName, style: T.bodyM),
+                      Text(detail(item), style: T.small),
                     ]),
                   ),
                 ]),
               ),
-            ],
-          );
-        },
+        ]),
       );
+
+  @override
+  Widget build(BuildContext context) {
+    final (_, to) = _window;
+    final summary = _summary;
+    final trend = _trend;
+    final queue = _queue;
+
+    return Screen(
+      inShell: true,
+      header: PageHeader('Dashboard', subtitle: '${_longDate(to)} · Halo, Tim HR', actions: [
+        CircleBtn(
+          LucideIcons.slidersHorizontal,
+          dot: div > 0 || range != null,
+          tooltip: 'Filter',
+          onTap: filter,
+        ),
+      ]),
+      children: [
+        Segmented(const ['Hari Ini', 'Minggu Ini', 'Bulan Ini'], range != null ? -1 : period, (i) {
+          setState(() {
+            period = i;
+            range = null;
+          });
+          _load();
+        }),
+        gap12,
+        Row(children: [
+          Flexible(child: Pill(_divisionName, icon: LucideIcons.building2, tone: Tone.neutral)),
+          if (range != null) ...[
+            gap8,
+            InkWell(
+              onTap: () {
+                setState(() => range = null);
+                _load();
+              },
+              borderRadius: BorderRadius.circular(99),
+              child: Pill(fmtRange(range!), icon: LucideIcons.x, tone: Tone.info),
+            ),
+          ],
+          const Spacer(),
+          if (summary != null) Pill('${summary.totalEmployees} karyawan', icon: LucideIcons.users, tone: Tone.sage),
+        ]),
+        gap12,
+        if (_error != null)
+          Banner2(
+            'Gagal memuat dashboard',
+            body: _error,
+            tone: Tone.danger,
+            icon: LucideIcons.wifiOff,
+            onTap: _load,
+            trailing: const Icon(LucideIcons.refreshCw, size: 18, color: C.dangerText),
+          )
+        else if (_loading || summary == null || trend == null || queue == null)
+          const SkelList(n: 3, h: 120)
+        else
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            _summaryCards(summary),
+            gap12,
+            _approvalCard(queue),
+            gap12,
+            _trendCard(trend),
+          ]),
+      ],
+    );
+  }
+
+  Widget _summaryCards(DashboardSummary s) {
+    Widget row(List<(String, int, String, Att)> cards) => Row(children: [
+          for (final (i, (label, value, sub, att)) in cards.indexed) ...[
+            if (i > 0) gap12,
+            Expanded(
+              child: AppCard(
+                radius: 20,
+                onTap: () => Shell.go(1),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    IconTile(att.icon, tone: att.tone, size: 32, round: true),
+                    const Spacer(),
+                    Text(label, style: T.caption),
+                  ]),
+                  gap8,
+                  Text('$value', style: T.numL),
+                  Text(sub, style: T.small.copyWith(color: att == Att.hadir ? C.accent : C.text3)),
+                ]),
+              ),
+            ),
+          ],
+        ]);
+
+    return Column(children: [
+      row([
+        ('Hadir', s.present, '${s.late} terlambat · ${s.notCheckedOut} belum check-out', Att.hadir),
+        ('Terlambat', s.late, '${_pct(s.late, s.present)} dari hadir', Att.terlambat),
+      ]),
+      gap12,
+      row([
+        ('Absen', s.absent, '${_pct(s.absent, s.totalEmployees)} dari total', Att.absen),
+        ('Izin/Cuti', s.onLeave, '${_pct(s.onLeave, s.totalEmployees)} dari total', Att.cuti),
+      ]),
+    ]);
+  }
+
+  static String _pct(int value, int total) => total == 0 ? '0%' : '${(value * 100 / total).round()}%';
+
+  Widget _approvalCard(ApprovalQueue q) => AppCard(
+        onTap: _queueSheet,
+        child: Column(children: [
+          CardTitle('Antrean persetujuan', icon: LucideIcons.clipboardCheck, trailing: '${q.totals.all} item'),
+          gap8,
+          Row(children: [
+            _stat('${q.totals.attendanceCorrections}', 'Koreksi', color: C.warningText),
+            _stat('${q.totals.leaveRequests}', 'Cuti/Izin', color: C.infoText),
+            _stat('${q.totals.taskSubmissions}', 'Tugas', color: C.accent),
+          ]),
+        ]),
+      );
+
+  Widget _trendCard(AttendanceTrend t) {
+    final days = t.days;
+    final values = [for (final day in days) day.late.toDouble()];
+    final hasLate = values.any((value) => value > 0);
+    final bar = days.isEmpty ? 0 : _bar.clamp(0, days.length - 1).toInt();
+
+    return AppCard(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const CardTitle('Tren keterlambatan', icon: LucideIcons.trendingUp),
+        Text(
+          days.isEmpty
+              ? 'Belum ada data pada periode ini'
+              : '${_shortDate(days.first.dateValue)} sampai ${_shortDate(days.last.dateValue)} · ${days.length} hari',
+          style: T.small,
+        ),
+        gap12,
+        if (!hasLate)
+          const EmptyState(
+            icon: LucideIcons.trendingUp,
+            title: 'Belum ada keterlambatan',
+            message: 'Semua clock-in pada periode ini tepat waktu.',
+          )
+        else ...[
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(color: C.toast, borderRadius: BorderRadius.circular(12)),
+            child: Text(
+              '${_longDate(days[bar].dateValue)} · ${days[bar].late} terlambat · ${days[bar].present} hadir',
+              style: T.small.copyWith(color: Colors.white),
+            ),
+          ),
+          gap8,
+          Bars(
+            values,
+            [for (final day in days) '${day.dateValue?.day ?? ''}'],
+            highlight: bar,
+            selected: bar,
+            height: 100,
+            onTap: (i) => setState(() => _bar = i),
+          ),
+        ],
+      ]),
+    );
+  }
 }
 
 // ---------------------------------------------------------------- C03 tren keterlambatan
