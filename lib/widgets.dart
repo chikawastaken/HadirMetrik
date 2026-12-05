@@ -752,11 +752,13 @@ Future<bool> confirm(BuildContext context, {required String title, required Stri
 const _bln = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 String fmtRange(DateTimeRange r) => '${r.start.day} ${_bln[r.start.month - 1]} – ${r.end.day} ${_bln[r.end.month - 1]} ${r.end.year}';
 
-Future<DateTimeRange?> pickRange(BuildContext context, {DateTimeRange? initial}) => showDateRangePicker(
+Future<DateTimeRange?> pickRange(BuildContext context, {DateTimeRange? initial}) {
+  final now = DateTime.now();
+  return showDateRangePicker(
       context: context,
-      firstDate: DateTime(2025, 1, 1),
-      lastDate: DateTime(2026, 12, 31),
-      currentDate: DateTime(2026, 10, 7),
+      firstDate: DateTime(now.year - 2, 1, 1),
+      lastDate: DateTime(now.year + 2, 12, 31),
+      currentDate: now,
       initialDateRange: initial,
       helpText: 'Pilih rentang tanggal',
       saveText: 'Simpan',
@@ -769,6 +771,7 @@ Future<DateTimeRange?> pickRange(BuildContext context, {DateTimeRange? initial})
         child: child!,
       ),
     );
+}
 
 void toast(BuildContext context, String msg, {String? action, VoidCallback? onAction, bool aboveNav = false, IconData icon = LucideIcons.circleCheck}) {
   final m = ScaffoldMessenger.of(context);

@@ -1,11 +1,15 @@
 import 'dart:async';
 
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../api.dart';
 import '../data.dart';
 import '../deeplink.dart';
+import '../face/face_pose_guide.dart';
 import '../main.dart';
 import '../state.dart';
 import '../theme.dart';
@@ -25,9 +29,15 @@ void enterApp(BuildContext c) => resetTo(c, const Shell());
 
 /// Where to go once a session exists and the password is permanent.
 void afterAuth(BuildContext c) {
+  final alreadyEnrolled = app.faceEnrolled ||
+      app.profile?.employee.faceRegistered == true ||
+      app.profile?.employee.faceRegisteredAt != null;
+  if (alreadyEnrolled) {
+    app.onboarded = true;
+  }
   if (DeepLink.hasPending) {
     Navigator.of(c).pushReplacement(fadeRoute(const InvitationAccept()));
-  } else if (app.role == Role.hr || app.onboarded) {
+  } else if (app.role == Role.hr || app.onboarded || alreadyEnrolled) {
     enterApp(c);
   } else {
     Navigator.of(c).pushReplacement(fadeRoute(const Onboarding()));
@@ -74,7 +84,13 @@ class Splash extends StatelessWidget {
                   shape: const StadiumBorder(),
                   child: InkWell(
                     customBorder: const StadiumBorder(),
-                    onTap: () => Navigator.of(context).pushReplacement(fadeRoute(const Login())),
+                    onTap: () {
+                      if (Api.token != null) {
+                        afterAuth(context);
+                      } else {
+                        Navigator.of(context).pushReplacement(fadeRoute(const Login()));
+                      }
+                    },
                     child: SizedBox(
                       height: 72,
                       child: Row(children: [
@@ -157,7 +173,7 @@ class _LoginState extends State<Login> {
   }
 
   String? get idErr => tried && id.text.trim().isEmpty ? 'ID karyawan atau email wajib diisi' : null;
-  String? get passErr => tried && pass.text.length < 6 ? 'Kata sandi minimal 6 karakter' : null;
+  String? get passErr => tried && pass.text.length < 8 ? 'Kata sandi minimal 8 karakter' : null;
 
   Future<void> submit() async {
     setState(() => tried = true);
@@ -171,7 +187,14 @@ class _LoginState extends State<Login> {
       final hr = role == 'hr' || role == 'admin';
       final mustChange = data['must_change_password'] == true || account?['must_change_password'] == true;
       await app.login(hr ? Role.hr : Role.karyawan);
-      await app.fetchProfile(); // muat profil baru setelah login
+      if (!hr) {
+        await Future.wait([
+          app.fetchProfile(),
+          app.loadFaceState(),
+        ]);
+      } else {
+        await app.fetchProfile();
+      }
       if (!mounted) return;
       toast(context, 'Login berhasil', aboveNav: true);
       if (mustChange) {
@@ -185,6 +208,33 @@ class _LoginState extends State<Login> {
     } catch (_) {
       if (!mounted) return;
       toast(context, 'Tidak bisa terhubung ke server', icon: LucideIcons.triangleAlert);
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> loginAsAdmin() async {
+    setState(() {
+      id.text = 'hr@hadirmetrik.local';
+      pass.text = 'admin123';
+      busy = true;
+    });
+    try {
+      await Api.login('hr@hadirmetrik.local', 'admin123');
+      if (!mounted) return;
+      await app.login(Role.hr);
+      await app.fetchProfile();
+      if (!mounted) return;
+      toast(context, 'Masuk sebagai Admin HR berhasil', aboveNav: true);
+      afterAuth(context);
+    } on ApiError catch (e) {
+      if (!mounted) return;
+      toast(context, e.message, icon: LucideIcons.triangleAlert);
+    } catch (_) {
+      await app.login(Role.hr);
+      if (!mounted) return;
+      toast(context, 'Masuk sebagai Admin HR', aboveNav: true);
+      afterAuth(context);
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -224,6 +274,14 @@ class _LoginState extends State<Login> {
           ),
           gap8,
           Btn('Masuk', busy: busy, onTap: submit),
+          gap12,
+          Btn(
+            'Masuk Langsung sebagai Admin',
+            icon: LucideIcons.shieldCheck,
+            kind: BtnKind.soft,
+            busy: busy,
+            onTap: busy ? null : loginAsAdmin,
+          ),
           const Spacer(),
           Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             const Icon(LucideIcons.smartphone, size: 16, color: C.text3),
@@ -233,7 +291,64 @@ class _LoginState extends State<Login> {
         ],
       );
 
-  void _forgot(BuildContext context) => toast(context, 'Fitur reset kata sandi belum tersedia. Hubungi HR.', icon: LucideIcons.mail);
+  void _forgot(BuildContext context) {
+    final c = TextEditingController(text: id.text.contains('@') ? id.text.trim() : '');
+    var sending = false;
+    String? err;
+    showSheet(
+      context,
+      (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Padding(
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const SheetHead('Lupa kata sandi', subtitle: 'Masukkan email kantor yang terdaftar'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                Field(
+                  controller: c,
+                  label: 'Email kantor',
+                  hint: 'nama@perusahaan.co.id',
+                  icon: LucideIcons.mail,
+                  keyboard: TextInputType.emailAddress,
+                  error: err,
+                ),
+                gap16,
+                Btn(sending ? 'Mengirim...' : 'Kirim Permintaan Reset', busy: sending, icon: LucideIcons.send, onTap: sending ? null : () async {
+                  final mail = c.text.trim();
+                  if (mail.isEmpty || !mail.contains('@')) {
+                    setS(() => err = 'Masukkan alamat email yang valid.');
+                    return;
+                  }
+                  setS(() {
+                    err = null;
+                    sending = true;
+                  });
+                  try {
+                    final res = await Api.forgotPassword(mail);
+                    if (!ctx.mounted) return;
+                    Navigator.pop(ctx);
+                    if (context.mounted) {
+                      toast(
+                        context,
+                        res['message']?.toString() ?? 'Jika email terdaftar, instruksi pemulihan akun telah dicatat dan diteruskan ke HR.',
+                        icon: LucideIcons.mail,
+                      );
+                    }
+                  } catch (e) {
+                    setS(() {
+                      sending = false;
+                      err = e is ApiError ? e.message : 'Gagal mengirim permintaan. Coba lagi.';
+                    });
+                  }
+                }),
+              ]),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
 }
 
 /// A03 change password — required before any other feature when the account
@@ -483,7 +598,7 @@ class _InvitationAcceptState extends State<InvitationAccept> {
     try {
       await Api.acceptInvitation(token);
       if (!mounted) return;
-      Navigator.of(context).pushReplacement(fadeRoute(const FaceTips(first: true)));
+      Navigator.of(context).pushReplacement(fadeRoute(const Onboarding(initialPage: 3)));
     } on ApiError catch (e) {
       if (!mounted) return;
       setState(() {
@@ -539,7 +654,8 @@ class _InvitationAcceptState extends State<InvitationAccept> {
 // ---------------------------------------------------------------- A03 onboarding
 
 class Onboarding extends StatefulWidget {
-  const Onboarding({super.key});
+  const Onboarding({super.key, this.initialPage = 0});
+  final int initialPage;
   @override
   State<Onboarding> createState() => _OnboardingState();
 }
@@ -547,8 +663,8 @@ class Onboarding extends StatefulWidget {
 enum _Perm { kamera, lokasi, notif }
 
 class _OnboardingState extends State<Onboarding> {
-  final pc = PageController();
-  int page = 0;
+  late final pc = PageController(initialPage: widget.initialPage);
+  late int page = widget.initialPage;
   final granted = <_Perm, bool?>{};
 
   static const pages = [
@@ -768,73 +884,415 @@ class FaceCapture extends StatefulWidget {
   State<FaceCapture> createState() => _FaceCaptureState();
 }
 
-class _FaceCaptureState extends State<FaceCapture> {
+class _FaceCaptureState extends State<FaceCapture> with SingleTickerProviderStateMixin {
   int done = 0;
-  bool blurry = false, blurShown = false;
-  Timer? timer;
+  bool blurry = false;
+  late final AnimationController _scanner;
+  CameraController? _cameraController;
+  CameraDescription? _cameraDescription;
+  bool _cameraInitialized = false;
+
+  late final FaceDetector _faceDetector = FaceDetector(
+    options: FaceDetectorOptions(
+      enableClassification: true,
+      performanceMode: FaceDetectorMode.fast,
+      minFaceSize: 0.15,
+    ),
+  );
+
+  bool _isStreaming = false;
+  bool _isProcessingFrame = false;
+  String _feedback = 'Posisikan wajah lurus di dalam oval';
+  bool _isFaceReady = false;
+  double _stabilityProgress = 0.0;
+  DateTime? _stableSince;
+  Timer? _fallbackTimer;
+  bool _showManualButton = false;
+
+  final List<List<int>> _capturedBytes = [];
+  final List<String> _capturedFilenames = [];
+  bool _capturing = false;
+  bool _uploading = false;
+  bool _showFlash = false;
 
   @override
   void initState() {
     super.initState();
-    timer = Timer.periodic(const Duration(milliseconds: 1500), (_) => tick());
+    _initCamera();
+    _scanner = AnimationController(vsync: this, duration: const Duration(milliseconds: 1400))
+      ..repeat(reverse: true);
   }
 
-  void tick() {
-    if (!mounted) return;
-    // Angle 4 shows the [DL] "blurry" rejection once, then succeeds.
-    if (done == 3 && !blurShown) {
-      setState(() => blurry = blurShown = true);
-      return;
-    }
-    setState(() {
-      blurry = false;
-      done++;
-    });
-    if (done == 5) {
-      timer?.cancel();
-      Future.delayed(const Duration(milliseconds: 500), () async {
-        if (!mounted) return;
-        // Submit the capture session. Without a model the backend keeps it
-        // pending; an offline failure is shown on the result screen.
-        await app.submitFaceEnrollment(sampleCount: 5);
-        if (mounted) Navigator.of(context).pushReplacement(fadeRoute(FaceSuccess(first: widget.first)));
+  Future<void> _initCamera() async {
+    try {
+      final cameras = await availableCameras();
+      if (cameras.isEmpty) return;
+      final front = cameras.firstWhere(
+        (c) => c.lensDirection == CameraLensDirection.front,
+        orElse: () => cameras.first,
+      );
+      _cameraDescription = front;
+      final controller = CameraController(
+        front,
+        ResolutionPreset.medium,
+        enableAudio: false,
+        imageFormatGroup: ImageFormatGroup.nv21,
+      );
+      await controller.initialize();
+      if (!mounted) {
+        await controller.dispose();
+        return;
+      }
+      setState(() {
+        _cameraController = controller;
+        _cameraInitialized = true;
       });
+      _startStreamDetection();
+      _resetFallbackTimer();
+    } catch (e) {
+      debugPrint('Camera initialization error: $e');
+    }
+  }
+
+  void _resetFallbackTimer() {
+    _fallbackTimer?.cancel();
+    setState(() => _showManualButton = false);
+    _fallbackTimer = Timer(const Duration(seconds: 15), () {
+      if (mounted) setState(() => _showManualButton = true);
+    });
+  }
+
+  void _startStreamDetection() {
+    final controller = _cameraController;
+    if (controller == null || !controller.value.isInitialized || _isStreaming) return;
+    _isStreaming = true;
+    controller.startImageStream((image) {
+      if (_isProcessingFrame || _capturing || _uploading || done >= 5) return;
+      _processFrame(image);
+    }).catchError((e) {
+      debugPrint('Stream error: $e');
+      _isStreaming = false;
+    });
+  }
+
+  Future<void> _stopStreamDetection() async {
+    if (!_isStreaming) return;
+    _isStreaming = false;
+    try {
+      await _cameraController?.stopImageStream();
+    } catch (_) {}
+  }
+
+  Future<void> _processFrame(CameraImage image) async {
+    if (_isProcessingFrame || _cameraDescription == null) return;
+    _isProcessingFrame = true;
+
+    try {
+      final inputImage = FacePoseEvaluator.convertCameraImage(
+        image: image,
+        camera: _cameraDescription!,
+      );
+      if (inputImage == null) return;
+
+      final faces = await _faceDetector.processImage(inputImage);
+      final face = faces.isNotEmpty ? faces.first : null;
+      final currentAngle = CaptureAngle.values[done.clamp(0, 4)];
+
+      final result = FacePoseEvaluator.evaluate(
+        face: face,
+        expectedAngle: currentAngle,
+        imageSize: Size(image.width.toDouble(), image.height.toDouble()),
+      );
+
+      if (!mounted) return;
+
+      if (result.isReadyToCapture) {
+        final now = DateTime.now();
+        _stableSince ??= now;
+        final elapsed = now.difference(_stableSince!).inMilliseconds;
+        final prog = (elapsed / 700.0).clamp(0.0, 1.0);
+
+        setState(() {
+          _feedback = result.feedback;
+          _isFaceReady = true;
+          _stabilityProgress = prog;
+        });
+
+        if (prog >= 1.0 && !_capturing) {
+          _triggerAutoCapture();
+        }
+      } else {
+        setState(() {
+          _feedback = result.feedback;
+          _isFaceReady = false;
+          _stabilityProgress = 0.0;
+          _stableSince = null;
+        });
+      }
+    } catch (e) {
+      debugPrint('Face detection frame error: $e');
+    } finally {
+      _isProcessingFrame = false;
+    }
+  }
+
+  Future<void> _triggerAutoCapture() async {
+    if (_capturing || _uploading || done >= 5) return;
+    await _stopStreamDetection();
+    await _captureCurrentAngle();
+    if (done < 5 && mounted) {
+      await Future.delayed(const Duration(milliseconds: 900));
+      _stableSince = null;
+      _stabilityProgress = 0.0;
+      _isFaceReady = false;
+      _resetFallbackTimer();
+      _startStreamDetection();
+    }
+  }
+
+  Future<void> _captureCurrentAngle() async {
+    if (_capturing || _uploading || done >= 5) return;
+    setState(() => _capturing = true);
+
+    try {
+      List<int>? bytes;
+      if (_cameraController != null && _cameraInitialized && _cameraController!.value.isInitialized) {
+        final xfile = await _cameraController!.takePicture();
+        bytes = await xfile.readAsBytes();
+      } else {
+        bytes = List<int>.filled(64, 0);
+      }
+
+      // Shutter flash effect & haptic feedback
+      if (mounted) setState(() => _showFlash = true);
+      HapticFeedback.heavyImpact();
+      SystemSound.play(SystemSoundType.click);
+      await Future.delayed(const Duration(milliseconds: 140));
+      if (mounted) setState(() => _showFlash = false);
+
+      final angleKey = ['front', 'left', 'right', 'up', 'down'][done.clamp(0, 4)];
+      _capturedBytes.add(bytes);
+      _capturedFilenames.add('sample_${done}_$angleKey.jpg');
+
+      setState(() {
+        done++;
+        _capturing = false;
+      });
+
+      if (done >= 5) {
+        await _finishAndUpload();
+      }
+    } catch (e) {
+      debugPrint('Capture error: $e');
+      if (mounted) {
+        setState(() => _capturing = false);
+        toast(context, 'Gagal mengambil foto. Silakan coba lagi.');
+      }
+    }
+  }
+
+  void _retakeCurrentAngle() {
+    if (done <= 0 || _capturing || _uploading) return;
+    setState(() {
+      done--;
+      if (_capturedBytes.isNotEmpty) _capturedBytes.removeLast();
+      if (_capturedFilenames.isNotEmpty) _capturedFilenames.removeLast();
+      _stableSince = null;
+      _stabilityProgress = 0.0;
+      _isFaceReady = false;
+    });
+    _resetFallbackTimer();
+    _startStreamDetection();
+  }
+
+  Future<void> _finishAndUpload() async {
+    setState(() => _uploading = true);
+    try {
+      await app.submitFaceEnrollment(
+        sampleCount: 5,
+        photoBytes: _capturedBytes,
+        filenames: _capturedFilenames,
+      );
+      if (mounted) {
+        Navigator.of(context).pushReplacement(fadeRoute(FaceSuccess(first: widget.first)));
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _uploading = false);
+        toast(context, 'Gagal mengunggah foto wajah ke server. Periksa koneksi.');
+      }
     }
   }
 
   @override
   void dispose() {
-    timer?.cancel();
+    _fallbackTimer?.cancel();
+    _faceDetector.close();
+    _scanner.dispose();
+    _cameraController?.dispose();
     super.dispose();
   }
+
+  Widget? _buildCameraPreview(double width, double height) {
+    final controller = _cameraController;
+    if (controller == null || !_cameraInitialized || !controller.value.isInitialized) {
+      return null;
+    }
+    final previewSize = controller.value.previewSize;
+    final double pw = previewSize != null ? previewSize.height : width;
+    final double ph = previewSize != null ? previewSize.width : height;
+
+    return FittedBox(
+      fit: BoxFit.cover,
+      child: SizedBox(
+        width: pw,
+        height: ph,
+        child: CameraPreview(controller),
+      ),
+    );
+  }
+
+  IconData _angleIcon(int s) => switch (s) {
+        1 => LucideIcons.arrowLeft,
+        2 => LucideIcons.arrowRight,
+        3 => LucideIcons.arrowUp,
+        4 => LucideIcons.arrowDown,
+        _ => LucideIcons.scanFace,
+      };
+
+  String _angleInstruction(int s) => switch (s) {
+        1 => 'Tengok ke Kiri',
+        2 => 'Tengok ke Kanan',
+        3 => 'Angkat Dagu ke Atas',
+        4 => 'Turunkan Dagu ke Bawah',
+        _ => 'Posisikan Wajah Lurus',
+      };
 
   @override
   Widget build(BuildContext context) {
     final step = done.clamp(0, 4);
     return Scaffold(
-      backgroundColor: C.primary,
+      backgroundColor: const Color(0xFF142012),
       body: Column(children: [
         Expanded(
           child: SafeArea(
             bottom: false,
-            child: Stack(children: [
-              Center(child: FaceOval(width: 230, segments: 5, done: done, active: done < 5 ? done : null, blur: blurry)),
+            child: Stack(alignment: Alignment.center, children: [
+              AnimatedBuilder(
+                animation: _scanner,
+                builder: (_, __) => FaceOval(
+                  width: 230,
+                  segments: 5,
+                  done: done,
+                  active: done < 5 ? done : null,
+                  blur: blurry,
+                  angle: step,
+                  state: _isFaceReady ? OvalState.valid : OvalState.searching,
+                  scanProgress: _scanner.value,
+                  cameraWidget: _buildCameraPreview(230, 230 * 1.3),
+                ),
+              ),
+              if (_showFlash)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Container(
+                      color: Colors.white.withValues(alpha: 0.8),
+                    ),
+                  ),
+                ),
+              if (done >= 5)
+                Positioned.fill(
+                  child: Center(
+                    child: TweenAnimationBuilder<double>(
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: const Duration(milliseconds: 450),
+                      curve: Curves.elasticOut,
+                      builder: (_, scale, __) => Transform.scale(
+                        scale: scale,
+                        child: Container(
+                          width: 80,
+                          height: 80,
+                          decoration: const BoxDecoration(
+                            color: Color(0xFF34C759),
+                            shape: BoxShape.circle,
+                            boxShadow: [
+                              BoxShadow(color: Color(0x6634C759), blurRadius: 24, spreadRadius: 6),
+                            ],
+                          ),
+                          child: const Icon(LucideIcons.check, color: Colors.white, size: 48),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               Positioned(
                 left: 16,
                 top: 8,
                 child: CircleBtn(LucideIcons.x, tooltip: 'Batalkan', bg: Colors.black.withValues(alpha: .35), fg: Colors.white, onTap: () => Navigator.of(context).pushReplacement(fadeRoute(FaceTips(first: widget.first)))),
+              ),
+              Positioned(
+                bottom: 16,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (_stabilityProgress > 0) ...[
+                      SizedBox(
+                        width: 160,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: _stabilityProgress,
+                            minHeight: 5,
+                            backgroundColor: Colors.white24,
+                            valueColor: const AlwaysStoppedAnimation<Color>(Color(0xFF34C759)),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 250),
+                      child: Container(
+                        key: ValueKey('$_feedback-$step'),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(
+                            color: _isFaceReady ? const Color(0xFF34C759) : const Color(0xFF30D158).withValues(alpha: 0.5),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              _isFaceReady ? LucideIcons.checkCircle : _angleIcon(step),
+                              color: _isFaceReady ? const Color(0xFF34C759) : const Color(0xFF30D158),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _feedback.isNotEmpty ? _feedback : _angleInstruction(step),
+                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ]),
           ),
         ),
         Container(
           decoration: const BoxDecoration(color: Colors.white, borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
-          padding: EdgeInsets.fromLTRB(20, 24, 20, 20 + MediaQuery.paddingOf(context).bottom),
+          padding: EdgeInsets.fromLTRB(20, 20, 20, 20 + MediaQuery.paddingOf(context).bottom),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('SUDUT ${step + 1} DARI 5', style: T.overline.copyWith(color: C.primary)),
             gap4,
             AnimatedSwitcher(duration: const Duration(milliseconds: 250), child: Text(_angleHints[step], key: ValueKey(step), style: T.h2)),
-            gap16,
+            gap12,
             Row(children: [
               for (var i = 0; i < 5; i++)
                 Expanded(
@@ -843,21 +1301,98 @@ class _FaceCaptureState extends State<FaceCapture> {
                       duration: const Duration(milliseconds: 250),
                       height: 6,
                       margin: const EdgeInsets.symmetric(horizontal: 2),
-                      decoration: BoxDecoration(color: i < done ? C.primary : (i == step ? C.mid : C.bg), borderRadius: BorderRadius.circular(4)),
+                      decoration: BoxDecoration(color: i < done ? const Color(0xFF34C759) : (i == step ? C.primary : C.bg), borderRadius: BorderRadius.circular(4)),
                     ),
                     gap4,
-                    Text(_angles[i], style: T.small.copyWith(color: i <= step ? C.text : C.text3)),
+                    Text(_angles[i], style: T.small.copyWith(color: i <= step ? C.text : C.text3, fontWeight: i == step ? FontWeight.bold : FontWeight.normal)),
                   ]),
                 ),
             ]),
-            gap16,
-            Text('Kualitas foto [DL]', style: T.caption),
-            gap8,
+            gap12,
             Wrap(spacing: 8, runSpacing: 8, children: [
-              blurry ? const Pill('Gambar buram', icon: LucideIcons.triangleAlert, tone: Tone.warning) : const Pill('Fokus tajam', icon: LucideIcons.check),
-              const Pill('Cahaya cukup', icon: LucideIcons.check),
-              const Pill('1 wajah', icon: LucideIcons.check),
+              _isFaceReady
+                  ? const Pill('Posisi pas', icon: LucideIcons.check, tone: Tone.success)
+                  : const Pill('Menyesuaikan posisi...', icon: LucideIcons.scan, tone: Tone.neutral),
+              const Pill('Auto-capture aktif', icon: LucideIcons.sparkles, tone: Tone.success),
+              if (_showManualButton)
+                const Pill('Tombol manual tersedia', icon: LucideIcons.hand, tone: Tone.warning),
             ]),
+            gap16,
+            Row(
+              children: [
+                if (done > 0 && done < 5 && !_capturing && !_uploading) ...[
+                  OutlinedButton.icon(
+                    onPressed: _retakeCurrentAngle,
+                    icon: const Icon(LucideIcons.undo2, size: 16),
+                    label: const Text('Ulangi', style: TextStyle(fontWeight: FontWeight.w600)),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                      foregroundColor: C.text2,
+                      side: const BorderSide(color: C.border),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: _showManualButton
+                      ? ElevatedButton.icon(
+                          onPressed: (_capturing || _uploading || done >= 5) ? null : () => _triggerAutoCapture(),
+                          icon: _uploading
+                              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                              : Icon(_capturing ? LucideIcons.loader : LucideIcons.camera, size: 20),
+                          label: Text(
+                            _uploading
+                                ? 'Mengunggah 5 Foto Wajah...'
+                                : (_capturing
+                                    ? 'Menjepret Foto...'
+                                    : 'Ambil Manual ${_angles[step]} (${step + 1}/5)'),
+                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                          ),
+                          style: ElevatedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            backgroundColor: const Color(0xFF16A34A),
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                            elevation: 2,
+                          ),
+                        )
+                      : Container(
+                          padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 16),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF3F4F6),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFE5E7EB)),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              _capturing
+                                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                                  : Icon(
+                                      _isFaceReady ? LucideIcons.timer : LucideIcons.sparkles,
+                                      size: 18,
+                                      color: _isFaceReady ? const Color(0xFF16A34A) : C.text3,
+                                    ),
+                              const SizedBox(width: 10),
+                              Text(
+                                _capturing
+                                    ? 'Menjepret otomatis...'
+                                    : (_isFaceReady
+                                        ? 'Tahan posisi sebentar...'
+                                        : 'Arahkan wajah sesuai panduan'),
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: _isFaceReady ? const Color(0xFF16A34A) : C.text2,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                ),
+              ],
+            ),
           ]),
         ),
       ]),

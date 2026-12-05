@@ -5,9 +5,12 @@ import 'api.dart';
 
 import 'data.dart';
 import 'device.dart';
+import 'models/administrative_request.dart';
+import 'models/attendance_report.dart';
 import 'models/attendance_sync.dart';
 import 'models/employee_profile.dart';
 import 'models/face.dart';
+import 'models/salary_statement.dart';
 import 'outbox.dart';
 
 enum Role { karyawan, hr }
@@ -70,12 +73,15 @@ class AppState extends ChangeNotifier {
       faceTemplates.where((template) => template.isActive || template.isPending).firstOrNull ??
       latestFaceTemplate;
 
-  // Demo clock: the prototype day is Rabu, 7 Oktober 2026, starting 07.52.
-  DateTime _base = DateTime(2026, 10, 7, 7, 52);
+  // Live real clock by default; demo mode only if explicitly set
+  bool isDemoMode = false;
+  DateTime _base = DateTime.now();
   DateTime _anchor = DateTime.now();
-  DateTime get now => _base.add(DateTime.now().difference(_anchor));
+  DateTime get now => isDemoMode ? _base.add(DateTime.now().difference(_anchor)) : DateTime.now();
   void setTime(int h, int m) {
-    _base = DateTime(2026, 10, 7, h, m);
+    isDemoMode = true;
+    final n = DateTime.now();
+    _base = DateTime(n.year, n.month, n.day, h, m);
     _anchor = DateTime.now();
     notifyListeners();
   }
@@ -84,29 +90,64 @@ class AppState extends ChangeNotifier {
   double faceScore = 97.4;
   int faceAttempts = 0;
 
-  bool get insideArea => sim != Sim.luarArea;
+  ClockTodayModel? clockToday;
+  AttendanceSummaryModel? attendanceSummary;
+  AttendanceStatsModel? attendanceStats;
+  List<AppNotificationModel> appNotifications = [];
+  List<SalaryStatementSummary> salaryStatements = [];
+  List<AdministrativeRequestItem> requests = [];
+  bool bootstrapBusy = false;
+
+  bool get insideArea => clockToday?.insideArea ?? (sim != Sim.luarArea);
   bool get onLeave => sim == Sim.cuti;
   bool get dayDone => clockOut != null;
   Duration get worked => clockIn == null ? Duration.zero : (clockOut ?? now).difference(clockIn!);
 
-  /// Minutes relative to the 08.00 shift start; negative = early.
-  int lateMinutes(DateTime t) => t.difference(DateTime(t.year, t.month, t.day, 8)).inMinutes;
+  /// Minutes relative to shift start; negative = early.
+  int lateMinutes(DateTime t) {
+    final shiftStart = clockToday?.shiftStartTime ?? '08:00';
+    final parts = shiftStart.split(':').map(int.tryParse).toList();
+    final h = parts.isNotEmpty && parts[0] != null ? parts[0]! : 8;
+    final m = parts.length > 1 && parts[1] != null ? parts[1]! : 0;
+    return t.difference(DateTime(t.year, t.month, t.day, h, m)).inMinutes;
+  }
 
-  final tasks = seedTasks();
-  late final hrTasks = seedHrTasks(tasks);
-  final notifs = seedNotifs();
-  final approvals = seedApprovals();
-  late final leaves = [approvals[1], ...seedLeaves()];
-  final incidents = [...seedIncidents];
-  final payroll = seedPayroll();
+  List<TaskItem> tasks = [];
+  List<TaskItem> hrTasks = [];
+  bool tasksBusy = false;
+  String? tasksError;
+  final notifs = <Notif>[];
+  final approvals = <LeaveReq>[];
+  final leaves = <LeaveReq>[];
+  final incidents = <Incident>[];
+  final payroll = <PayRow>[];
   final newEmployees = <Person>[];
   int payrollStep = 1; // 0 Draft, 1 Ditinjau, 2 Disetujui, 3 Dipublikasikan
 
-  int get unread => notifs.where((n) => !n.read).length;
+  int get unread => Api.isAuthenticated
+      ? appNotifications.where((n) => !n.read).length
+      : notifs.where((n) => !n.read).length;
+
+  List<LeaveReq> get userLeaves => Api.isAuthenticated
+      ? requests.map((r) => r.toLeaveReq()).toList()
+      : leaves;
+
+  List<Notif> get notifList => Api.isAuthenticated
+      ? appNotifications.map((n) => n.toNotif()).toList()
+      : notifs;
 
   void touch() => notifyListeners();
 
+  void clearMockDataForAdmin() {
+    newEmployees.clear();
+    hrTasks.clear();
+    approvals.clear();
+    incidents.clear();
+    notifyListeners();
+  }
+
   Future<void> fetchProfile() async {
+    await Future.microtask(() {});
     profile = null; // reset lama sebelum fetch baru
     notifyListeners();
     try {
@@ -114,6 +155,115 @@ class AppState extends ChangeNotifier {
       profile = EmployeeProfile.fromJson(res);
       notifyListeners();
     } catch (_) {}
+  }
+
+  Future<void> fetchTasks() async {
+    if (Api.token == null) return;
+    await Future.microtask(() {});
+    tasksBusy = true;
+    tasksError = null;
+    notifyListeners();
+    try {
+      final res = await Api.getTasks();
+      final rawList = res['tasks'];
+      if (rawList is List) {
+        final parsed = <TaskItem>[];
+        for (final item in rawList) {
+          if (item is Map<String, dynamic>) {
+            parsed.add(TaskItem.fromApi(item, now));
+          }
+        }
+        tasks = parsed;
+      }
+    } catch (e) {
+      tasksError = e is ApiError ? e.message : 'Gagal memuat tugas.';
+    } finally {
+      tasksBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> fetchClockToday() async {
+    if (Api.token == null) return;
+    try {
+      final res = await Api.getClockToday();
+      clockToday = ClockTodayModel.fromJson(res);
+      if (clockToday != null) {
+        clockIn = clockToday!.clockIn;
+        clockOut = clockToday!.clockOut;
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> fetchAttendanceSummary({String? month}) async {
+    if (Api.token == null) return;
+    try {
+      final res = await Api.getAttendanceSummary(month: month);
+      attendanceSummary = AttendanceSummaryModel.fromJson(res);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> fetchAttendanceStats({String range = 'month'}) async {
+    if (Api.token == null) return;
+    try {
+      final res = await Api.getAttendanceStats(range: range);
+      attendanceStats = AttendanceStatsModel.fromJson(res);
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> fetchNotifications() async {
+    if (Api.token == null) return;
+    try {
+      final res = await Api.getNotifications();
+      final list = res['notifications'] as List? ?? const [];
+      appNotifications = [
+        for (final item in list)
+          if (item is Map<String, dynamic>) AppNotificationModel.fromJson(item),
+      ];
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> fetchSalaryStatements() async {
+    if (Api.token == null) return;
+    try {
+      salaryStatements = await Api.getSalaryStatements();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> fetchRequests() async {
+    if (Api.token == null) return;
+    try {
+      requests = await Api.getAdministrativeRequests();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<void> bootstrap() async {
+    if (Api.token == null) return;
+    await Future.microtask(() {});
+    bootstrapBusy = true;
+    notifyListeners();
+    try {
+      await Future.wait([
+        fetchProfile(),
+        fetchClockToday(),
+        fetchAttendanceSummary(),
+        fetchAttendanceStats(),
+        fetchTasks(),
+        fetchRequests(),
+        fetchNotifications(),
+        fetchSalaryStatements(),
+        loadFaceState(),
+      ]);
+    } finally {
+      bootstrapBusy = false;
+      notifyListeners();
+    }
   }
 
   /// Loads template versions from the API. Failures stay non-fatal so the
@@ -148,6 +298,9 @@ class AppState extends ChangeNotifier {
     int sampleCount = 5,
     String? provider,
     String? templateRef,
+    List<List<int>>? photoBytes,
+    List<String>? filenames,
+    Map<String, dynamic>? metadata,
   }) async {
     final session = _session;
     faceBusy = true;
@@ -155,11 +308,21 @@ class AppState extends ChangeNotifier {
     faceError = null;
     notifyListeners();
     try {
-      final result = FaceEnrollmentResult.fromJson(await Api.submitFaceEnrollment(
-        sampleCount: sampleCount,
-        provider: provider,
-        templateRef: templateRef,
-      ));
+      final json = (photoBytes != null && photoBytes.isNotEmpty)
+          ? await Api.submitFaceEnrollmentWithFiles(
+              imageBytesList: photoBytes,
+              filenames: filenames ?? const [],
+              sampleCount: sampleCount,
+              provider: provider,
+              metadata: metadata,
+            )
+          : await Api.submitFaceEnrollment(
+              sampleCount: sampleCount,
+              provider: provider,
+              templateRef: templateRef,
+              metadata: metadata,
+            );
+      final result = FaceEnrollmentResult.fromJson(json);
       if (session != _session) return null;
       faceEnrollment = result.enrollment;
       faceTemplates = [
@@ -445,20 +608,33 @@ class AppState extends ChangeNotifier {
 
   Future<void> login(Role r) async {
     role = r;
+    if (r == Role.hr) {
+      clearMockDataForAdmin();
+    }
     // Scope the queue to this account, then restore anything it left behind.
     await outbox.setOwner(Api.accountKey);
     await restoreOfflineState();
     notifyListeners();
     // The token is available by now; drain the previous session's queue.
     unawaited(flushOutbox());
+    unawaited(bootstrap());
   }
 
   Future<void> logout() async {
     _session++;
     clockIn = null;
     clockOut = null;
+    clockToday = null;
+    attendanceSummary = null;
+    attendanceStats = null;
+    appNotifications = [];
+    salaryStatements = [];
+    requests = [];
     sim = Sim.normal;
     pendingSyncCount = 0;
+    tasks = [];
+    tasksBusy = false;
+    tasksError = null;
     faceTemplates = [];
     faceEnrollment = null;
     faceBusy = false;
@@ -485,19 +661,40 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> recordClock() async {
+  Future<void> recordClock({
+    List<int>? photoBytes,
+    String? photoFilename,
+    double? latitude,
+    double? longitude,
+    double? accuracyM,
+    String? deviceId,
+  }) async {
     if (clockBusy) return;
     clockBusy = true;
     notifyListeners();
     try {
-      await _recordClock();
+      await _recordClock(
+        photoBytes: photoBytes,
+        photoFilename: photoFilename,
+        latitude: latitude,
+        longitude: longitude,
+        accuracyM: accuracyM,
+        deviceId: deviceId,
+      );
     } finally {
       clockBusy = false;
       notifyListeners();
     }
   }
 
-  Future<void> _recordClock() async {
+  Future<void> _recordClock({
+    List<int>? photoBytes,
+    String? photoFilename,
+    double? latitude,
+    double? longitude,
+    double? accuracyM,
+    String? deviceId,
+  }) async {
     final t = now;
     final type = clockIn == null ? OutboxEvent.typeClockIn : OutboxEvent.typeClockOut;
     clockNotice = null;
@@ -529,26 +726,41 @@ class AppState extends ChangeNotifier {
     }
 
     try {
+      String? resolvedDeviceId = deviceId;
+      if (resolvedDeviceId == null) {
+        try {
+          resolvedDeviceId = await DeviceIdentity.get();
+        } catch (_) {}
+      }
       if (type == OutboxEvent.typeClockIn) {
-        await Api.clockIn();
+        await Api.clockIn(
+          latitude: latitude,
+          longitude: longitude,
+          accuracyM: accuracyM,
+          deviceId: resolvedDeviceId,
+          photoBytes: photoBytes,
+          photoFilename: photoFilename,
+        );
         clockIn = t;
-        notifs.insert(0, Notif(NCat.absensi, 'Clock-in tercatat ${hm(t)}', 'Kantor Pusat Yogyakarta · wajah dan lokasi valid', hm(t), 'HARI INI'));
+        notifs.insert(0, Notif(NCat.absensi, 'Clock-in tercatat ${hm(t)}', 'Presensi masuk terverifikasi', hm(t), 'HARI INI'));
+        unawaited(fetchClockToday());
+        unawaited(fetchAttendanceSummary());
       } else {
-        await Api.clockOut();
+        await Api.clockOut(
+          latitude: latitude,
+          longitude: longitude,
+          photoBytes: photoBytes,
+          photoFilename: photoFilename,
+        );
         clockOut = t;
         notifs.insert(0, Notif(NCat.absensi, 'Clock-out tercatat ${hm(t)}', 'Total kerja hari ini ${dur(worked)}', hm(t), 'HARI INI'));
+        unawaited(fetchClockToday());
+        unawaited(fetchAttendanceSummary());
       }
     } on ApiError catch (error) {
-      if (error.isServerError) {
-        // 5xx/gateway failures are transient: keep the event for retry.
-        final saved = await _queueClock(type, t);
-        clockNotice = saved
-            ? 'Server sedang bermasalah. Presensi disimpan di perangkat.'
-            : 'Server sedang bermasalah dan presensi gagal disimpan.';
-      } else {
-        // The server answered and refused; queueing would replay a bad event.
-        clockNotice = error.message;
-      }
+      clockNotice = error.message;
+      notifyListeners();
+      rethrow;
     } catch (_) {
       final saved = await _queueClock(type, t);
       clockNotice = saved
@@ -586,6 +798,20 @@ class AppState extends ChangeNotifier {
   }
 
   List<bool> markAllRead() {
+    if (Api.isAuthenticated) {
+      Api.markAllNotificationsRead();
+      for (var i = 0; i < appNotifications.length; i++) {
+        final item = appNotifications[i];
+        appNotifications[i] = AppNotificationModel(
+          id: item.id,
+          category: item.category,
+          title: item.title,
+          body: item.body,
+          read: true,
+          createdAt: item.createdAt,
+        );
+      }
+    }
     final before = [for (final n in notifs) n.read];
     for (final n in notifs) {
       n.read = true;

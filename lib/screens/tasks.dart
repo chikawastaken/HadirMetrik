@@ -1,6 +1,10 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../api.dart';
 import '../data.dart';
 import '../state.dart';
 import '../theme.dart';
@@ -19,6 +23,14 @@ class _TasksState extends State<Tasks> {
   final prios = <int>{};
   bool searching = false;
   String q = '';
+
+  @override
+  void initState() {
+    super.initState();
+    if (Api.token != null) {
+      app.fetchTasks();
+    }
+  }
 
   bool _inSeg(TaskItem t) => switch (seg) {
         0 => t.status == TaskStatus.proses || t.status == TaskStatus.revisi || t.status == TaskStatus.terlambat,
@@ -145,7 +157,7 @@ class _TasksState extends State<Tasks> {
               if (seg > 0)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(4, 4, 4, 10),
-                  child: Text(seg == 1 ? '$segCount tugas sedang dicek HR' : 'Oktober 2026 · $segCount tugas selesai', style: T.caption),
+                  child: Text(seg == 1 ? '$segCount tugas sedang dicek HR' : '${bulan[app.now.month - 1]} ${app.now.year} · $segCount tugas selesai', style: T.caption),
                 ),
               Loading(
                 token: (seg, chip, reload),
@@ -156,12 +168,15 @@ class _TasksState extends State<Tasks> {
                         title: q.isNotEmpty || filtered || chip > 0 ? 'Tidak ada tugas yang cocok' : 'Belum ada tugas',
                         message: q.isNotEmpty || filtered || chip > 0 ? 'Coba ubah kata kunci atau filter.' : 'Tugas dari HR atau atasan akan muncul di sini. Santai dulu, nanti kami kabari.',
                         action: 'Muat ulang',
-                        onAction: () => setState(() {
-                          chip = 0;
-                          prios.clear();
-                          due = 0;
-                          reload++;
-                        }),
+                        onAction: () {
+                          app.fetchTasks();
+                          setState(() {
+                            chip = 0;
+                            prios.clear();
+                            due = 0;
+                            reload++;
+                          });
+                        },
                       )
                     : Column(children: [
                         for (final t in items) Padding(padding: const EdgeInsets.only(bottom: 12), child: TaskCard(t, onTap: () => push(context, TaskDetail(t), root: true))),
@@ -202,7 +217,10 @@ class TaskCard extends StatelessWidget {
           if (hr)
             AvatarStack(t.assignees)
           else ...[
-            Avatar(personByName(t.from).name == t.from ? personByName(t.from).initials : t.from.split(' ').map((w) => w[0]).take(2).join(), size: 24),
+            Avatar(
+              t.from.trim().split(RegExp(r'\s+')).take(2).map((w) => w.isNotEmpty ? w[0].toUpperCase() : '').join(),
+              size: 24,
+            ),
             gap8,
           ],
           Expanded(child: Text(hr ? '${t.assignees.first}${t.assignees.length > 1 ? ' +${t.assignees.length - 1}' : ''} · ${t.division}' : 'Dari ${t.from}, ${t.fromRole}', style: T.caption, maxLines: 1, overflow: TextOverflow.ellipsis)),
@@ -244,7 +262,10 @@ class AvatarStack extends StatelessWidget {
               child: Container(
                 decoration: const BoxDecoration(shape: BoxShape.circle, color: Colors.white),
                 padding: const EdgeInsets.all(1.5),
-                child: Avatar(personByName(shown[i]).initials, size: size - 3),
+                child: Avatar(
+                  shown[i].trim().split(RegExp(r'\s+')).take(2).map((w) => w.isNotEmpty ? w[0].toUpperCase() : '').join(),
+                  size: size - 3,
+                ),
               ),
             ),
         ]),
@@ -265,23 +286,90 @@ class TaskDetail extends StatefulWidget {
 class _TaskDetailState extends State<TaskDetail> {
   TaskItem get t => widget.t;
   final comment = TextEditingController();
-  final proofs = ['Rak 1', 'Rak 2'];
+  final noteCtrl = TextEditingController();
+  final proofs = <String>[];
+  final _uploadedAttachmentIds = <int>[];
   bool busy = false;
+  bool _uploadingProof = false;
 
   bool get editable => t.status == TaskStatus.proses || t.status == TaskStatus.revisi;
 
   @override
+  void initState() {
+    super.initState();
+    _loadDetail();
+  }
+
+  Future<void> _loadDetail() async {
+    if (t.id == null || Api.token == null) return;
+    try {
+      final res = await Api.getTaskDetail(t.id!);
+      if (!mounted) return;
+      final taskData = res['task'];
+      if (taskData is Map<String, dynamic>) {
+        setState(() {
+          t.updateFromDetail(taskData);
+          final rawAtts = taskData['attachments'] as List? ?? const [];
+          if (rawAtts.isNotEmpty) {
+            proofs
+              ..clear()
+              ..addAll(rawAtts.whereType<Map<String, dynamic>>().map((a) => a['original_name']?.toString() ?? 'Lampiran'));
+          }
+        });
+      }
+    } catch (_) {}
+  }
+
+  @override
   void dispose() {
     comment.dispose();
+    noteCtrl.dispose();
     super.dispose();
   }
 
-  void send() {
+  Future<void> send() async {
     final v = comment.text.trim();
     if (v.isEmpty) return;
-    setState(() => t.comments.add(Comment('Kamu', v, 'Rab ${hm(app.now)}')));
     comment.clear();
     FocusScope.of(context).unfocus();
+
+    if (t.id != null && Api.token != null) {
+      try {
+        await Api.addTaskComment(t.id!, v);
+        if (!mounted) return;
+        setState(() => t.comments.add(Comment('Kamu', v, 'Baru saja')));
+        return;
+      } on ApiError catch (e) {
+        if (mounted) toast(context, e.message, icon: LucideIcons.triangleAlert);
+        return;
+      } catch (_) {
+        if (mounted) toast(context, 'Gagal mengirim komentar.', icon: LucideIcons.triangleAlert);
+        return;
+      }
+    }
+    setState(() => t.comments.add(Comment('Kamu', v, 'Rab ${hm(app.now)}')));
+  }
+
+  void _syncProgress() {
+    if (t.id != null && Api.token != null) {
+      final checklistPayload = t.checklist.map((c) => {'label': c.label, 'done': c.done}).toList();
+      Api.updateTaskProgress(
+        t.id!,
+        progressPercent: (t.progress * 100).round(),
+        checklist: checklistPayload,
+      ).catchError((_) => <String, dynamic>{});
+    }
+    app.touch();
+  }
+
+  void _toggleCheck(CheckItem c) {
+    setState(() {
+      c.done = !c.done;
+      if (t.checklist.isNotEmpty) {
+        t.progress = t.checklist.where((item) => item.done).length / t.checklist.length;
+      }
+    });
+    _syncProgress();
   }
 
   Future<void> submit() async {
@@ -289,11 +377,60 @@ class _TaskDetailState extends State<TaskDetail> {
     final ok = await confirm(
       context,
       title: again ? 'Kirim ulang untuk review?' : 'Kirim untuk review?',
-      message: 'HR akan memeriksa hasil kerjamu. Progres dan checklist tidak bisa diubah selama review.',
+      message: 'HR akan memeriksa hasil kerjamu. Tugas otomatis tercatat 100% dan tidak bisa diubah selama review.',
       action: 'Kirim',
     );
     if (!ok || !mounted) return;
     setState(() => busy = true);
+
+    if (t.id != null && Api.token != null) {
+      try {
+        if (t.status == TaskStatus.proses) {
+          try {
+            await Api.startTask(t.id!);
+          } catch (_) {}
+        }
+        final checklistPayload = t.checklist.map((c) => {'label': c.label, 'done': c.done}).toList();
+        try {
+          await Api.updateTaskProgress(
+            t.id!,
+            progressPercent: 100,
+            checklist: checklistPayload,
+          );
+        } catch (_) {}
+        final customNote = noteCtrl.text.trim();
+        await Api.submitTask(
+          t.id!,
+          note: customNote.isNotEmpty ? customNote : (again ? 'Pengajuan ulang revisi' : 'Pengajuan tugas dari aplikasi'),
+          checklist: checklistPayload,
+          attachmentIds: _uploadedAttachmentIds.isNotEmpty ? _uploadedAttachmentIds : null,
+        );
+        if (!mounted) return;
+        setState(() {
+          busy = false;
+          t.progress = 1.0;
+          t.status = TaskStatus.review;
+        });
+        app.touch();
+        toast(context, again ? 'Revisi terkirim. HR akan meninjau ulang.' : 'Tugas dikirim untuk review.');
+        return;
+      } on ApiError catch (e) {
+        if (!mounted) return;
+        setState(() => busy = false);
+        if (e.code == 'EVIDENCE_REQUIRED') {
+          toast(context, 'Tugas ini wajib menyertakan bukti foto sebelum dikirim.', icon: LucideIcons.triangleAlert);
+        } else {
+          toast(context, e.message, icon: LucideIcons.triangleAlert);
+        }
+        return;
+      } catch (_) {
+        if (!mounted) return;
+        setState(() => busy = false);
+        toast(context, 'Gagal mengajukan tugas ke server.', icon: LucideIcons.triangleAlert);
+        return;
+      }
+    }
+
     await Future.delayed(const Duration(milliseconds: 700));
     if (!mounted) return;
     setState(() {
@@ -351,7 +488,15 @@ class _TaskDetailState extends State<TaskDetail> {
             child: Divided([
               for (final (name, size) in t.attachments)
                 InkWell(
-                  onTap: () => toast(context, 'Mengunduh $name', icon: LucideIcons.download),
+                  onTap: () => showDialog(
+                    context: context,
+                    builder: (dctx) => AlertDialog(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                      title: const Text('Lampiran Tugas'),
+                      content: Text('Berkas "$name" terlampir pada tugas ini di server.', style: T.body),
+                      actions: [Btn('Tutup', expand: false, onTap: () => Navigator.pop(dctx))],
+                    ),
+                  ),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 10),
                     child: Row(children: [
@@ -375,7 +520,7 @@ class _TaskDetailState extends State<TaskDetail> {
               gap8,
               for (final c in t.checklist)
                 InkWell(
-                  onTap: editable ? () => setState(() => c.done = !c.done) : null,
+                  onTap: editable ? () => _toggleCheck(c) : null,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(vertical: 10),
                     child: Row(children: [
@@ -388,20 +533,17 @@ class _TaskDetailState extends State<TaskDetail> {
             ]),
           ),
         ],
-        const Overline('Progres'),
-        AppCard(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [Expanded(child: Text('Progres pekerjaan', style: T.title)), Text('${(t.progress * 100).round()}%', style: T.numM.copyWith(color: C.primary))]),
-            SliderTheme(
-              data: SliderTheme.of(context).copyWith(overlayShape: SliderComponentShape.noOverlay),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Slider(value: t.progress, divisions: 20, onChanged: editable ? (v) => setState(() => t.progress = v) : null, onChangeEnd: (_) => app.touch()),
-              ),
+        if (editable) ...[
+          const Overline('Catatan pengerjaan'),
+          AppCard(
+            child: Field(
+              controller: noteCtrl,
+              label: 'Catatan untuk HR (opsional)',
+              hint: 'Tulis ringkasan hasil pekerjaan sebelum dikirim',
+              maxLines: 2,
             ),
-            if (editable) const Field(label: 'Catatan progres', hint: 'Contoh: rak 1 dan 2 sudah dihitung, sisa rak 3 sampai 5', maxLines: 2),
-          ]),
-        ),
+          ),
+        ],
         const Overline('Bukti pekerjaan'),
         Wrap(spacing: 10, runSpacing: 10, children: [
           for (final p in proofs)
@@ -425,18 +567,55 @@ class _TaskDetailState extends State<TaskDetail> {
           if (editable)
             InkWell(
               borderRadius: BorderRadius.circular(16),
-              onTap: () {
-                setState(() => proofs.add('Rak ${proofs.length + 1}'));
-                toast(context, 'Foto bukti ditambahkan.', icon: LucideIcons.image);
-              },
+              onTap: _uploadingProof
+                  ? null
+                  : () async {
+                      final result = await FilePicker.pickFiles(
+                        type: FileType.custom,
+                        allowedExtensions: const ['jpg', 'jpeg', 'png', 'pdf', 'docx', 'xlsx'],
+                      );
+                      if (result.isEmpty) return;
+                      final picked = result.first;
+                      List<int>? bytes;
+                      if (picked.path != null) {
+                        bytes = await File(picked.path!).readAsBytes();
+                      }
+                      if (bytes == null) return;
+                      setState(() => _uploadingProof = true);
+                      try {
+                        if (t.id != null && Api.token != null) {
+                          final res = await Api.uploadTaskAttachment(
+                            t.id!,
+                            bytes: bytes,
+                            filename: picked.name,
+                            kind: 'brief',
+                          );
+                          final attId = (res['attachment'] is Map ? res['attachment']['id'] : res['id']) as num?;
+                          if (attId != null) _uploadedAttachmentIds.add(attId.toInt());
+                        }
+                        if (!mounted) return;
+                        setState(() {
+                          proofs.add(picked.name);
+                          _uploadingProof = false;
+                        });
+                        toast(context, 'Bukti "${picked.name}" berhasil diunggah.', icon: LucideIcons.image);
+                      } catch (e) {
+                        if (mounted) {
+                          setState(() => _uploadingProof = false);
+                          toast(context, e is ApiError ? e.message : 'Gagal mengunggah file bukti.', icon: LucideIcons.triangleAlert);
+                        }
+                      }
+                    },
               child: Container(
                 width: 96,
                 height: 96,
                 decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16), border: Border.all(color: C.mid, width: 1.5)),
                 child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                  const Icon(LucideIcons.upload, color: C.primary),
+                  _uploadingProof
+                      ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(LucideIcons.upload, color: C.primary),
                   gap4,
-                  Text('Unggah', style: T.caption.copyWith(color: C.primary)),
+                  Text(_uploadingProof ? 'Mengunggah' : 'Unggah', style: T.caption.copyWith(color: C.primary)),
                 ]),
               ),
             ),
@@ -446,10 +625,10 @@ class _TaskDetailState extends State<TaskDetail> {
           child: Column(children: [
             for (final (i, (title, time)) in [
               ('Tugas dibuat oleh ${t.from}', t.created),
-              if (t.progress > 0) ('Progres diperbarui ke ${(t.progress * 100).round()}%', 'Rab, 7 Okt, 10.20'),
-              if (t.status == TaskStatus.revisi) ('Revisi diminta ${t.from}', 'Sel, 6 Okt, 15.10'),
-              if (t.status == TaskStatus.review) ('Dikirim untuk review', 'Rab, 7 Okt, ${hm(app.now)}'),
-              if (t.status == TaskStatus.selesai) ('Disetujui ${t.from}', t.deadline),
+              if (t.progress > 0) ('Progres pengerjaan ${(t.progress * 100).round()}%', t.remaining.isNotEmpty ? t.remaining : 'Sedang berjalan'),
+              if (t.status == TaskStatus.revisi) ('Revisi diminta: ${t.revisionNote ?? "Perlu perbaikan"}', 'Perlu perbaikan'),
+              if (t.status == TaskStatus.review) ('Bukti dikirim untuk review', 'Menunggu review HR'),
+              if (t.status == TaskStatus.selesai) ('Disetujui ${t.from}', t.reviewRating != null ? 'Nilai: ${t.reviewRating}/5' : 'Selesai'),
             ].reversed.indexed)
               Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Column(children: [
@@ -468,7 +647,13 @@ class _TaskDetailState extends State<TaskDetail> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 14),
                 child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Avatar(c.who == 'Kamu' ? rina.initials : personByName(c.who).initials, size: 32, bg: c.who == 'Kamu' ? C.bg : C.sageSoft),
+                  Avatar(
+                    c.who == 'Kamu'
+                        ? (app.profile?.employee.initials ?? 'KY')
+                        : c.who.trim().split(RegExp(r'\s+')).take(2).map((w) => w.isNotEmpty ? w[0].toUpperCase() : '').join(),
+                    size: 32,
+                    bg: c.who == 'Kamu' ? C.bg : C.sageSoft,
+                  ),
                   gap12,
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

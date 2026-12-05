@@ -25,7 +25,9 @@ class _TickState extends State<Tick> {
   @override
   void initState() {
     super.initState();
-    t = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    t = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -53,82 +55,125 @@ class Home extends StatelessWidget {
           builder: (context, _) {
             final active = app.tasks.where((t) => t.status == TaskStatus.proses || t.status == TaskStatus.revisi).toList()
               ..sort((a, b) => (b.overdue ? 2 : (b.dueToday ? 1 : 0)) - (a.overdue ? 2 : (a.dueToday ? 1 : 0)));
-            return ListView(padding: const EdgeInsets.only(bottom: navClearance), children: [
-              _Hero(),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  Row(children: [
-                    _Summary('Jam Masuk', app.clockIn == null ? '--.--' : hm(app.clockIn!), LucideIcons.logIn),
-                    gap8,
-                    _Summary('Jam Pulang', app.clockOut == null ? '--.--' : hm(app.clockOut!), LucideIcons.logOut),
-                    gap8,
-                    Expanded(
-                      child: AppCard(
-                        padding: const EdgeInsets.all(12),
-                        radius: 20,
-                        child: _SummaryBody('Total Kerja', LucideIcons.timer, app.clockIn != null && !app.dayDone ? Tick((_) => Text(dur(app.worked), style: T.numS)) : Text(dur(app.worked), style: T.numS)),
+            final summary = app.attendanceSummary;
+            final stats = app.attendanceStats;
+            final now = app.now;
+
+            return RefreshIndicator(
+              onRefresh: app.bootstrap,
+              child: ListView(padding: const EdgeInsets.only(bottom: navClearance), children: [
+                const _Hero(),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    Row(children: [
+                      _Summary('Jam Masuk', app.clockIn == null ? '--.--' : hm(app.clockIn!), LucideIcons.logIn),
+                      gap8,
+                      _Summary('Jam Pulang', app.clockOut == null ? '--.--' : hm(app.clockOut!), LucideIcons.logOut),
+                      gap8,
+                      Expanded(
+                        child: AppCard(
+                          padding: const EdgeInsets.all(12),
+                          radius: 20,
+                          child: _SummaryBody('Total Kerja', LucideIcons.timer, app.clockIn != null && !app.dayDone ? Tick((_) => Text(dur(app.worked), style: T.numS)) : Text(dur(app.worked), style: T.numS)),
+                        ),
                       ),
-                    ),
-                  ]),
-                  if (app.clockIn != null && app.lateMinutes(app.clockIn!) > 0 && !app.dayDone) ...[
-                    gap12,
-                    Banner2('Kamu terlambat ${app.lateMinutes(app.clockIn!)} menit hari ini', body: 'Potongan Rp 25.000 akan tercatat di slip Oktober. Ada kendala? Ajukan koreksi dari Riwayat.', onTap: () => push(context, const History())),
-                  ],
-                  Overline('Tugas hari ini', padding: const EdgeInsets.fromLTRB(4, 24, 4, 10)),
-                  for (final t in active.take(3))
-                    Padding(padding: const EdgeInsets.only(bottom: 10), child: _TaskRow(t)),
-                  Center(
-                    child: TextButton.icon(
-                      onPressed: () => Shell.go(1),
-                      icon: const Icon(LucideIcons.arrowRight, size: 16),
-                      iconAlignment: IconAlignment.end,
-                      label: Text('Lihat semua ${active.length} tugas', style: T.title.copyWith(color: C.primary)),
-                    ),
-                  ),
-                  const Overline('Gaji bulan ini', padding: EdgeInsets.fromLTRB(4, 12, 4, 10)),
-                  _PayPreview(),
-                  const Overline('Ringkasan Oktober'),
-                  AppCard(
-                    child: Column(children: [
-                      Row(children: [
-                        for (final (v, l, tone) in [('3', 'Hadir', Tone.success), ('2', 'Terlambat', Tone.warning), ('0', 'Absen', Tone.danger), ('3', 'Cuti', Tone.info)])
+                    ]),
+                    if (app.clockIn != null && app.lateMinutes(app.clockIn!) > 0 && !app.dayDone) ...[
+                      gap12,
+                      Banner2('Kamu terlambat ${app.lateMinutes(app.clockIn!)} menit hari ini', body: 'Terlambat dari jadwal shift. Ada kendala? Ajukan koreksi dari Riwayat.', onTap: () => push(context, const History())),
+                    ],
+                    Overline('Tugas hari ini', padding: const EdgeInsets.fromLTRB(4, 24, 4, 10)),
+                    if (active.isEmpty)
+                      AppCard(
+                        padding: const EdgeInsets.all(16),
+                        radius: 20,
+                        child: Row(children: [
+                          const IconTile(LucideIcons.clipboardCheck, tone: Tone.sage),
+                          gap12,
                           Expanded(
-                            child: Column(children: [
-                              Text(v, style: T.numL.copyWith(color: tone.fg)),
-                              Text(l, style: T.caption),
+                            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                              Text('Tidak ada tugas aktif', style: T.title),
+                              gap4,
+                              Text('Semua tugas hari ini sudah selesai atau belum ada penugasan baru.', style: T.caption),
                             ]),
                           ),
-                      ]),
-                      gap12,
-                      const Divider(),
-                      Row(children: [
-                        Expanded(child: TextButton.icon(onPressed: () => push(context, const History()), icon: const Icon(LucideIcons.calendarDays, size: 16), label: const Text('Riwayat'))),
-                        Container(width: 1, height: 24, color: C.border),
-                        Expanded(child: TextButton.icon(onPressed: () => push(context, const Stats()), icon: const Icon(LucideIcons.chartLine, size: 16), label: const Text('Statistik · Skor 92'))),
-                      ]),
-                    ]),
-                  ),
-                  gap16,
-                  AppCard(
-                    color: C.insightSubtle,
-                    border: C.insight.withValues(alpha: .2),
-                    onTap: () => push(context, const Stats()),
-                    child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                      const IconTile(LucideIcons.sparkles, tone: Tone.insight),
-                      gap12,
-                      Expanded(
-                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text('Insight untukmu [DL]', style: T.title.copyWith(color: C.insightText)),
-                          gap4,
-                          Text('Dua keterlambatanmu bulan ini terjadi saat hujan. Saat langit mendung, coba berangkat 15 menit lebih awal.', style: T.caption.copyWith(color: C.insightText)),
                         ]),
+                      )
+                    else ...[
+                      for (final t in active.take(3))
+                        Padding(padding: const EdgeInsets.only(bottom: 10), child: _TaskRow(t)),
+                      Center(
+                        child: TextButton.icon(
+                          onPressed: () => Shell.go(1),
+                          icon: const Icon(LucideIcons.arrowRight, size: 16),
+                          iconAlignment: IconAlignment.end,
+                          label: Text('Lihat semua ${active.length} tugas', style: T.title.copyWith(color: C.primary)),
+                        ),
                       ),
-                    ]),
-                  ),
-                ]),
-              ),
-            ]);
+                    ],
+                    const Overline('Gaji bulan ini', padding: EdgeInsets.fromLTRB(4, 12, 4, 10)),
+                    const _PayPreview(),
+                    Overline('Ringkasan ${summary?.monthName ?? bulan[now.month - 1]}'),
+                    AppCard(
+                      child: Column(children: [
+                        Row(children: [
+                          for (final (v, l, tone) in [
+                            ('${summary?.hadir ?? 0}', 'Hadir', Tone.success),
+                            ('${summary?.terlambat ?? 0}', 'Terlambat', Tone.warning),
+                            ('${summary?.absen ?? 0}', 'Absen', Tone.danger),
+                            ('${summary?.cuti ?? 0}', 'Cuti', Tone.info),
+                          ])
+                            Expanded(
+                              child: Column(children: [
+                                Text(v, style: T.numL.copyWith(color: tone.fg)),
+                                Text(l, style: T.caption),
+                              ]),
+                            ),
+                        ]),
+                        gap12,
+                        const Divider(),
+                        Row(children: [
+                          Expanded(child: TextButton.icon(onPressed: () => push(context, const History()), icon: const Icon(LucideIcons.calendarDays, size: 16), label: const Text('Riwayat'))),
+                          Container(width: 1, height: 24, color: C.border),
+                          Expanded(
+                            child: TextButton.icon(
+                              onPressed: () => push(context, const Stats()),
+                              icon: const Icon(LucideIcons.chartLine, size: 16),
+                              label: Text('Statistik · Skor ${stats?.score ?? summary?.score ?? (summary?.expected == 0 ? '-' : 100)}'),
+                            ),
+                          ),
+                        ]),
+                      ]),
+                    ),
+                    gap16,
+                    AppCard(
+                      color: C.insightSubtle,
+                      border: C.insight.withValues(alpha: .2),
+                      onTap: () => push(context, const Stats()),
+                      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        const IconTile(LucideIcons.sparkles, tone: Tone.insight),
+                        gap12,
+                        Expanded(
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text('Insight untukmu', style: T.title.copyWith(color: C.insightText)),
+                            gap4,
+                            Text(
+                              stats?.insights.isNotEmpty == true
+                                  ? stats!.insights.first.text
+                                  : ((summary?.terlambat ?? 0) == 0
+                                      ? 'Catatan kehadiran Anda sangat baik. Pertahankan kedisiplinan kerja!'
+                                      : 'Perhatikan jam masuk kerja agar terhindar dari pemotongan.'),
+                              style: T.caption.copyWith(color: C.insightText),
+                            ),
+                          ]),
+                        ),
+                      ]),
+                    ),
+                  ]),
+                ),
+              ]),
+            );
           },
         ),
       );
@@ -197,50 +242,75 @@ class _TaskRow extends StatelessWidget {
 class _PayPreview extends StatelessWidget {
   const _PayPreview();
   @override
-  Widget build(BuildContext context) => AppCard(
-        color: C.primary,
-        onTap: () => push(context, const Pay()),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Text('Estimasi take-home Oktober', style: T.caption.copyWith(color: Colors.white70)),
-            const Spacer(),
-            CircleBtn(app.hideSalary ? LucideIcons.eyeOff : LucideIcons.eye, size: 36, bg: Colors.white.withValues(alpha: .14), fg: Colors.white, tooltip: app.hideSalary ? 'Tampilkan gaji' : 'Sembunyikan gaji', onTap: app.toggleSalary),
-          ]),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: Text(app.hideSalary ? 'Rp •••••••' : rp(payOct.net), key: ValueKey(app.hideSalary), style: T.numL.copyWith(color: Colors.white)),
-          ),
-          gap8,
-          Row(children: [
-            const Icon(LucideIcons.trendingUp, size: 14, color: C.mid),
-            gap4,
-            Expanded(child: Text(app.hideSalary ? 'Dijadwalkan 23 Okt 2026' : 'Naik Rp 100.000 dari September', style: T.small.copyWith(color: C.mid))),
-            Text('Lihat rincian', style: T.title.copyWith(color: Colors.white)),
-            const Icon(LucideIcons.chevronRight, size: 16, color: Colors.white),
-          ]),
+  Widget build(BuildContext context) {
+    final now = app.now;
+    final latestSlip = app.salaryStatements.isNotEmpty ? app.salaryStatements.first : null;
+    final periodName = latestSlip?.period ?? app.attendanceSummary?.monthName ?? bulan[now.month - 1];
+
+    final salaryText = app.hideSalary
+        ? 'Rp •••••••'
+        : (latestSlip != null
+            ? rp(latestSlip.netSalary.round())
+            : (app.profile?.compensation != null
+                ? rp((double.tryParse(app.profile!.compensation!.totalMonthly) ?? 0).round())
+                : 'Rp 0'));
+
+    final subText = app.hideSalary
+        ? 'Terlindungi'
+        : (latestSlip != null ? 'Slip terbit · Periode $periodName' : 'Gaji pokok terdaftar di HR');
+
+    return AppCard(
+      color: C.primary,
+      onTap: () => push(context, const Pay()),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Text('Estimasi take-home $periodName', style: T.caption.copyWith(color: Colors.white70)),
+          const Spacer(),
+          CircleBtn(app.hideSalary ? LucideIcons.eyeOff : LucideIcons.eye, size: 36, bg: Colors.white.withValues(alpha: .14), fg: Colors.white, tooltip: app.hideSalary ? 'Tampilkan gaji' : 'Sembunyikan gaji', onTap: app.toggleSalary),
         ]),
-      );
+        AnimatedSwitcher(
+          duration: const Duration(milliseconds: 200),
+          child: Text(salaryText, key: ValueKey('${app.hideSalary}_$salaryText'), style: T.numL.copyWith(color: Colors.white)),
+        ),
+        gap8,
+        Row(children: [
+          const Icon(LucideIcons.trendingUp, size: 14, color: C.mid),
+          gap4,
+          Expanded(child: Text(subText, style: T.small.copyWith(color: C.mid))),
+          Text('Lihat rincian', style: T.title.copyWith(color: Colors.white)),
+          const Icon(LucideIcons.chevronRight, size: 16, color: Colors.white),
+        ]),
+      ]),
+    );
+  }
 }
 
 // ---------------------------------------------------------------- hero + clock button
 
 class _Hero extends StatelessWidget {
-  // Not const: rebuilt by Home's ListenableBuilder.
   const _Hero();
 
   @override
   Widget build(BuildContext context) {
     final now = app.now;
+    final fullName = app.profile?.employee.fullName ?? 'Karyawan';
+    final initials = app.profile?.employee.initials ?? (fullName.isNotEmpty ? fullName[0].toUpperCase() : 'KP');
+    final shiftLabel = app.clockToday?.shiftLabel ?? (app.profile?.shiftAssignment != null ? app.profile!.shiftAssignment!.name : 'Shift belum diatur');
+    final locLabel = app.clockToday?.locationLabel ?? (app.profile?.workLocationAssignment != null ? app.profile!.workLocationAssignment!.name : 'Lokasi belum diatur');
+    final distanceText = app.clockToday?.distanceM != null
+        ? (app.insideArea ? 'Dalam area · ${app.clockToday!.distanceM} m' : 'Di luar area · ${app.clockToday!.distanceM} m')
+        : (app.insideArea ? 'Dalam area kantor' : 'Di luar area kantor');
+
     return Container(
       decoration: const BoxDecoration(color: C.primary, borderRadius: BorderRadius.vertical(bottom: Radius.circular(32))),
       padding: EdgeInsets.fromLTRB(20, MediaQuery.paddingOf(context).top + 12, 20, 28),
       child: Column(children: [
         Row(children: [
-          Avatar(rina.initials, size: 44, bg: Colors.white),
+          Avatar(initials, size: 44, bg: Colors.white),
           gap12,
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Selamat ${_greeting(now.hour)}, ${app.profile?.employee.fullName?.split(' ').first ?? 'Karyawan'}', style: T.h3.copyWith(color: Colors.white)),
+              Text('Selamat ${_greeting(now.hour)}, ${fullName.split(' ').first}', style: T.h3.copyWith(color: Colors.white)),
               Text(tanggal(now), style: T.caption.copyWith(color: C.mid)),
             ]),
           ),
@@ -253,13 +323,13 @@ class _Hero extends StatelessWidget {
           child: Row(mainAxisSize: MainAxisSize.min, children: [
             const Icon(LucideIcons.briefcase, size: 14, color: C.primary),
             gap8,
-            Text('Shift Reguler 08.00 - 17.00', style: T.caption.copyWith(color: C.text, fontWeight: FontWeight.w600)),
+            Text(shiftLabel, style: T.caption.copyWith(color: C.text, fontWeight: FontWeight.w600)),
           ]),
         ),
         gap8,
         const _LiveClock(),
         gap16,
-        _ClockButton(),
+        const _ClockButton(),
         gap24,
         Container(
           padding: const EdgeInsets.fromLTRB(6, 6, 16, 6),
@@ -268,8 +338,8 @@ class _Hero extends StatelessWidget {
             IconTile(app.insideArea ? LucideIcons.mapPin : LucideIcons.mapPinOff, size: 32, round: true, tone: app.insideArea ? Tone.sage : Tone.warning),
             gap8,
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(app.insideArea ? 'Dalam area · 24 m' : 'Di luar area · 1,2 km', style: T.small.copyWith(color: app.insideArea ? C.accent : C.warningText, fontWeight: FontWeight.w700)),
-              Text('Kantor Pusat Yogyakarta', style: T.caption.copyWith(color: C.text)),
+              Text(distanceText, style: T.small.copyWith(color: app.insideArea ? C.accent : C.warningText, fontWeight: FontWeight.w700)),
+              Text(locLabel, style: T.caption.copyWith(color: C.text)),
             ]),
           ]),
         ),
@@ -287,10 +357,7 @@ class _Hero extends StatelessWidget {
 class _LiveClock extends StatelessWidget {
   const _LiveClock();
   @override
-  Widget build(BuildContext context) => GestureDetector(
-        onLongPress: () => demoSheet(context),
-        child: Tick((_) => Text(hm(app.now), style: T.clock)),
-      );
+  Widget build(BuildContext context) => Tick((_) => Text(hm(app.now), style: T.clock));
 }
 
 class _ClockButton extends StatefulWidget {

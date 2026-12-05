@@ -56,7 +56,7 @@ class OutboxEvent {
   factory OutboxEvent.fromJson(Map<String, dynamic> json) => OutboxEvent(
         clientEventId: json['client_event_id'] as String,
         type: json['type'] as String,
-        occurredAt: DateTime.parse(json['occurred_at'] as String),
+        occurredAt: DateTime.parse(json['occurred_at'] as String).toLocal(),
         latitude: (json['latitude'] as num?)?.toDouble(),
         longitude: (json['longitude'] as num?)?.toDouble(),
         attempts: _asInt(json['attempts']),

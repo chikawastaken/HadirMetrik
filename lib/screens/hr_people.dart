@@ -4,10 +4,13 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../api.dart';
 import '../data.dart';
+import '../deeplink.dart';
+import '../models/hr_dashboard.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../visuals.dart';
 import '../widgets.dart';
+import 'auth.dart';
 import 'hr_main.dart';
 import 'hr_work.dart';
 import 'tasks.dart';
@@ -19,12 +22,7 @@ const _shifts = ['Pagi 08.00-17.00', 'Siang 13.00-22.00', 'Malam 21.00-06.00'];
 /// Demo shift assignment derived from the employee ID (0 pagi, 1 siang, 2 malam).
 int shiftOf(Person p) => (int.tryParse(p.id.substring(3)) ?? 0) % 3;
 
-String bossOf(Person p) => switch (p.division) {
-      _ when p.role.contains('Supervisor') || p.role.contains('HR') => 'Direktur Operasional',
-      'Operasional' => 'Dimas Ardiansyah',
-      'Penjualan' => 'Hendra Kusuma',
-      _ => 'Sari Wulandari',
-    };
+String bossOf(Person p) => 'Belum diatur';
 
 /// Bottom-sheet list picker; returns the chosen index.
 Future<int?> pickOne(BuildContext context, String title, List<String> items, int current) => showSheet<int>(
@@ -53,10 +51,59 @@ class Employees extends StatefulWidget {
 class _EmployeesState extends State<Employees> {
   String q = '';
   int div = 0, status = 0, shift = 0;
+  List<Person> _dbEmployees = [];
+  bool _loading = false;
   static const _status = ['Semua status', 'Hadir', 'Terlambat', 'Absen', 'Cuti', 'Menunggu'];
   static const _shift = ['Semua shift', 'Pagi', 'Siang', 'Malam'];
 
   int get active => [div, status, shift].where((v) => v > 0).length;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchEmployees();
+  }
+
+  Future<void> _fetchEmployees() async {
+    if (!Api.isAuthenticated) return;
+    setState(() => _loading = true);
+    try {
+      final rows = await Api.getHrEmployees(
+        search: q.isNotEmpty ? q : null,
+        divisionId: div > 0 ? div : null,
+      );
+      if (!mounted) return;
+      setState(() {
+        _dbEmployees = rows.map((m) {
+          final faceOk = m['face_registered'] == true;
+          final statusStr = m['status'] as String? ?? '';
+          final att = switch (statusStr) {
+            'hadir' => Att.hadir,
+            'terlambat' => Att.terlambat,
+            'cuti' => Att.cuti,
+            'menunggu' => Att.menunggu,
+            _ => Att.absen,
+          };
+          return Person(
+            m['name'] as String? ?? 'Karyawan',
+            m['role'] as String? ?? 'Staf',
+            m['division'] as String? ?? 'Operasional',
+            m['employee_number'] as String? ?? 'HM-0001',
+            status: att,
+            faceOk: faceOk,
+            score: (m['score'] as num?)?.toInt(),
+            dbId: m['id'] as int?,
+            email: m['email'] as String?,
+            invitationToken: m['invitation_token'] as String?,
+            invitationUrl: m['invitation_url'] as String?,
+          );
+        }).toList();
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
 
   void filter() {
     var (d, s, h) = (div, status, shift);
@@ -104,7 +151,9 @@ class _EmployeesState extends State<Employees> {
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: app,
         builder: (context, _) {
-          final all = [...app.newEmployees, ...employees];
+          final all = Api.isAuthenticated
+              ? _dbEmployees
+              : app.newEmployees;
           final list = all.where((p) {
             if (q.isNotEmpty && !'${p.name} ${p.id} ${p.role}'.toLowerCase().contains(q.toLowerCase())) return false;
             if (div > 0 && p.division != divisions[div - 1]) return false;
@@ -115,12 +164,22 @@ class _EmployeesState extends State<Employees> {
           return Stack(children: [
             Screen(
               inShell: true,
-              header: PageHeader('Karyawan', subtitle: 'PT Sinar Metrik Nusantara · ${214 + app.newEmployees.length} karyawan', actions: [
-                CircleBtn(LucideIcons.download, tooltip: 'Unduh data', onTap: () => toast(context, 'Data_Karyawan_Okt2026.xlsx diunduh.', aboveNav: true, icon: LucideIcons.download)),
+              header: PageHeader('Karyawan', subtitle: 'HadirMetrik · ${all.length} karyawan', actions: [
+                CircleBtn(LucideIcons.download, tooltip: 'Salin CSV karyawan', onTap: () {
+                  final csv = StringBuffer('ID,Nama,Jabatan,Divisi,Status\n');
+                  for (final e in list) {
+                    csv.writeln('${e.id},"${e.name}","${e.role}","${e.division}",${e.status.label}');
+                  }
+                  Clipboard.setData(ClipboardData(text: csv.toString()));
+                  toast(context, 'Data ${list.length} karyawan (CSV) disalin ke clipboard.', aboveNav: true, icon: LucideIcons.copy);
+                }),
               ]),
               children: [
                 Row(children: [
-                  Expanded(child: Field(hint: 'Cari nama, ID atau jabatan', icon: LucideIcons.search, onChanged: (v) => setState(() => q = v))),
+                  Expanded(child: Field(hint: 'Cari nama, ID atau jabatan', icon: LucideIcons.search, onChanged: (v) {
+                    setState(() => q = v);
+                    _fetchEmployees();
+                  })),
                   gap8,
                   Badge(
                     isLabelVisible: active > 0,
@@ -139,23 +198,44 @@ class _EmployeesState extends State<Employees> {
                     ])
                       if (v > 0)
                         InkWell(
-                          onTap: () => setState(clear),
+                          onTap: () {
+                            setState(clear);
+                            _fetchEmployees();
+                          },
                           borderRadius: BorderRadius.circular(99),
                           child: Pill(l, icon: LucideIcons.x, tone: Tone.sage),
                         ),
                   ]),
                 ],
+                if (_loading) const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: LinearProgressIndicator(minHeight: 2, color: C.accent)),
                 gap12,
-                Text(q.isEmpty && div + status + shift == 0 ? '${214 + app.newEmployees.length} karyawan · 186 hadir hari ini' : '${list.length} hasil', style: T.caption),
+                Text(
+                  Api.isAuthenticated
+                      ? '${all.length} karyawan terdaftar di database'
+                      : '${list.length} karyawan',
+                  style: T.caption,
+                ),
                 gap8,
-                if (list.isEmpty) const EmptyState(icon: LucideIcons.userSearch, title: 'Karyawan tidak ditemukan', message: 'Coba kata kunci atau filter lain.'),
+                if (list.isEmpty)
+                  EmptyState(
+                    icon: LucideIcons.users,
+                    title: all.isEmpty ? 'Belum ada data karyawan' : 'Karyawan tidak ditemukan',
+                    message: all.isEmpty
+                        ? 'Database masih bersih. Klik tombol + di pojok kanan bawah untuk menambahkan karyawan pertama.'
+                        : 'Coba kata kunci atau filter lain.',
+                  ),
                 for (final p in list)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 10),
                     child: AppCard(
                       padding: const EdgeInsets.all(14),
                       radius: 20,
-                      onTap: () => push(context, EmployeeDetail(p), root: true),
+                      onTap: () async {
+                        final deleted = await push<bool>(context, EmployeeDetail(p), root: true);
+                        if (deleted == true && mounted) {
+                          _fetchEmployees();
+                        }
+                      },
                       child: Row(children: [
                         Avatar(p.initials, size: 44, dot: p.status.dot),
                         gap12,
@@ -187,7 +267,10 @@ class _EmployeesState extends State<Employees> {
                 heroTag: 'emp',
                 backgroundColor: C.primary,
                 foregroundColor: Colors.white,
-                onPressed: () => push(context, const AddEmployee(), root: true),
+                onPressed: () async {
+                  await push(context, const AddEmployee(), root: true);
+                  _fetchEmployees();
+                },
                 icon: const Icon(LucideIcons.userPlus, size: 20),
                 label: Text('Tambah Karyawan', style: T.button.copyWith(color: Colors.white)),
               ),
@@ -207,7 +290,7 @@ class _AddEmployeeState extends State<AddEmployee> {
   final name = TextEditingController(), email = TextEditingController(), phone = TextEditingController(), role = TextEditingController();
   final base = TextEditingController(text: '5.200.000'), transport = TextEditingController(text: '575.000'), meal = TextEditingController(text: '690.000');
   int div = 0, shift = 0, loc = 0, boss = 0;
-  DateTime start = DateTime(2026, 10, 19);
+  DateTime start = DateTime.now();
   bool invite = true, tried = false, busy = false, loading = true;
   String? loadError;
 
@@ -319,10 +402,14 @@ class _AddEmployeeState extends State<AddEmployee> {
       final employee = Map<String, dynamic>.from(data['employee'] as Map? ?? const {});
       final employeeNumber = (employee['employee_number'] as String?) ?? '-';
       final invitation = data['invitation'] is Map ? Map<String, dynamic>.from(data['invitation'] as Map) : null;
+      final invitationToken = invitation?['token'] as String?;
+      final invitationUrl = invitation?['url'] as String?;
       final password = (data['initial_password'] as String?) ?? '-';
 
-      app.newEmployees.insert(0, Person(n, role.text.trim(), _label(_divisions, div), employeeNumber, status: Att.menunggu, faceOk: false, location: _label(_locations, loc)));
-      app.touch();
+      if (!Api.isAuthenticated) {
+        app.newEmployees.insert(0, Person(n, role.text.trim(), _label(_divisions, div), employeeNumber, status: Att.menunggu, faceOk: false, location: _label(_locations, loc)));
+        app.touch();
+      }
       setState(() => busy = false);
 
       await showDialog<void>(
@@ -347,26 +434,101 @@ class _AddEmployeeState extends State<AddEmployee> {
               gap12,
               Flexible(
                 child: SingleChildScrollView(
-                  child: AppCard(
-                    color: C.sageSoft,
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                    child: Divided([
-                      for (final (l, v) in [
-                        ('Nama', n),
-                        ('ID karyawan', employeeNumber),
-                        ('Email', email.text.trim()),
-                        ('Divisi · jabatan', '${_label(_divisions, div)} · ${role.text.trim()}'),
-                        if (_managers.isNotEmpty) ('Atasan', _label(_managers, boss)),
-                        ('Shift', _label(_shifts, shift)),
-                        ('Lokasi', _label(_locations, loc)),
-                        ('Mulai', tanggal(start)),
-                        ('Total gaji', rp(_n(base) + _n(transport) + _n(meal))),
-                      ])
-                        InfoRow(l, v),
-                      // Without an invitation the employee has no link to set a
-                      // password from, so the temporary one is the only way in.
-                      if (invitation == null) _PasswordRow(password),
-                    ]),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AppCard(
+                        color: C.sageSoft,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                        child: Divided([
+                          for (final (l, v) in [
+                            ('Nama', n),
+                            ('ID karyawan', employeeNumber),
+                            ('Email', email.text.trim()),
+                            ('Divisi · jabatan', '${_label(_divisions, div)} · ${role.text.trim()}'),
+                            if (_managers.isNotEmpty) ('Atasan', _label(_managers, boss)),
+                            ('Shift', _label(_shifts, shift)),
+                            ('Lokasi', _label(_locations, loc)),
+                            ('Mulai', tanggal(start)),
+                            ('Total gaji', rp(_n(base) + _n(transport) + _n(meal))),
+                          ])
+                            InfoRow(l, v),
+                          if (invitation == null) _PasswordRow(password),
+                        ]),
+                      ),
+                      if (invitation != null && invitationToken != null) ...[
+                        gap12,
+                        Container(
+                          padding: const EdgeInsets.all(12),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF0FDF4),
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: const Color(0xFFBBF7D0)),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(LucideIcons.sparkles, size: 16, color: Color(0xFF15803D)),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Akses Cepat Presentasi / Demo',
+                                    style: T.caption.copyWith(
+                                      color: const Color(0xFF15803D),
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                'Kamu bisa langsung mendemokan aktivasi akun & rekam wajah tanpa harus mengecek inbox email:',
+                                style: T.caption.copyWith(color: const Color(0xFF166534)),
+                              ),
+                              const SizedBox(height: 10),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: OutlinedButton.icon(
+                                      onPressed: () {
+                                        Clipboard.setData(ClipboardData(text: invitationUrl ?? invitationToken));
+                                        toast(ctx, 'Link undangan disalin!', icon: LucideIcons.copy);
+                                      },
+                                      icon: const Icon(LucideIcons.copy, size: 14),
+                                      label: const Text('Salin Link', style: TextStyle(fontSize: 12)),
+                                      style: OutlinedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                                        foregroundColor: const Color(0xFF15803D),
+                                        side: const BorderSide(color: Color(0xFF86EFAC)),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: ElevatedButton.icon(
+                                      onPressed: () {
+                                        Navigator.pop(ctx);
+                                        Navigator.pop(context);
+                                        DeepLink.remember(invitationToken);
+                                        Navigator.of(context).push(fadeRoute(const InvitationSetPassword()));
+                                      },
+                                      icon: const Icon(LucideIcons.externalLink, size: 14),
+                                      label: const Text('Aktivasi Sekarang', style: TextStyle(fontSize: 12)),
+                                      style: ElevatedButton.styleFrom(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                                        backgroundColor: const Color(0xFF16A34A),
+                                        foregroundColor: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ),
@@ -440,7 +602,7 @@ class _AddEmployeeState extends State<AddEmployee> {
           gap12,
           Field(label: 'ID karyawan', initial: 'Otomatis', icon: LucideIcons.idCard, readOnly: true, helper: 'Dibuat otomatis oleh sistem'),
           gap12,
-          Field(label: 'Email kantor', hint: 'nama@sinarmetrik.co.id', icon: LucideIcons.mail, controller: email, keyboard: TextInputType.emailAddress, error: emailErr, onChanged: (_) => tried ? setState(() {}) : null),
+          Field(label: 'Email kantor', hint: 'nama@perusahaan.co.id', icon: LucideIcons.mail, controller: email, keyboard: TextInputType.emailAddress, error: emailErr, onChanged: (_) => tried ? setState(() {}) : null),
           gap12,
           Field(label: 'No. WhatsApp', hint: '0812 3456 7890', icon: LucideIcons.phone, controller: phone, keyboard: TextInputType.phone, error: phoneErr, onChanged: (_) => tried ? setState(() {}) : null),
           const Overline('PEKERJAAN'),
@@ -532,12 +694,265 @@ class EmployeeDetail extends StatefulWidget {
 class _EmployeeDetailState extends State<EmployeeDetail> {
   int tab = 0;
   final notes = <String>[];
+  Map<String, dynamic>? _detailData;
+  bool _detailLoading = false;
+  bool _deleting = false;
 
   Person get p => widget.p;
-  int get score => p.score ?? 0;
+  int get score => (_detailData?['attendance']?['score'] as num?)?.toInt() ?? (p.score ?? 0);
+
+  Att get currentStatus {
+    final sStr = _detailData?['attendance']?['status_today'] as String?;
+    if (sStr != null) {
+      return switch (sStr) {
+        'hadir' => Att.hadir,
+        'terlambat' => Att.terlambat,
+        'cuti' => Att.cuti,
+        'menunggu' => Att.menunggu,
+        _ => Att.absen,
+      };
+    }
+    return p.status;
+  }
+
+  String? _invitationToken;
+  String? _invitationUrl;
+  bool _invitationLoading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _invitationToken = widget.p.invitationToken;
+    _invitationUrl = widget.p.invitationUrl;
+    _loadDetail();
+    if ((widget.p.status == Att.menunggu || !widget.p.faceOk) && _invitationToken == null && Api.isAuthenticated) {
+      _fetchInvitation();
+    }
+  }
+
+  Future<void> _loadDetail() async {
+    final empId = widget.p.dbId ?? int.tryParse(RegExp(r'\d+').firstMatch(widget.p.id)?.group(0) ?? '') ?? 0;
+    if (empId <= 0 || !Api.isAuthenticated) return;
+    setState(() => _detailLoading = true);
+    try {
+      final res = await Api.getHrEmployeeDetail(empId);
+      final raw = res['data'] is Map ? res['data'] as Map<String, dynamic> : res;
+      if (mounted) {
+        setState(() {
+          _detailData = raw;
+          _detailLoading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _detailLoading = false);
+    }
+  }
+
+  Future<void> _deleteEmployee() async {
+    final confirmed = await confirm(
+      context,
+      title: 'Hapus karyawan ${p.name}?',
+      message: 'Perhatian: Seluruh data profil karyawan, akun login, presensi, tugas, dan biometrik wajah akan dihapus secara permanen dari sistem.',
+      action: 'Hapus Karyawan',
+      danger: true,
+      icon: LucideIcons.trash2,
+    );
+    if (!confirmed || !mounted) return;
+
+    final empId = widget.p.dbId ?? int.tryParse(RegExp(r'\d+').firstMatch(widget.p.id)?.group(0) ?? '') ?? 0;
+    setState(() => _deleting = true);
+    try {
+      if (Api.isAuthenticated && empId > 0) {
+        await Api.deleteHrEmployee(empId);
+      } else {
+        app.newEmployees.removeWhere((e) => e.name == p.name || e.id == p.id);
+        employees.removeWhere((e) => e.name == p.name || e.id == p.id);
+      }
+      if (mounted) {
+        toast(context, 'Karyawan ${p.name} berhasil dihapus.', icon: LucideIcons.trash2);
+        Navigator.pop(context, true);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _deleting = false);
+        toast(context, 'Gagal menghapus karyawan: $e');
+      }
+    }
+  }
+
+  Future<void> _fetchInvitation() async {
+    final empId = widget.p.dbId ?? int.tryParse(RegExp(r'\d+').firstMatch(widget.p.id)?.group(0) ?? '') ?? 0;
+    if (empId <= 0) return;
+    setState(() => _invitationLoading = true);
+    try {
+      final res = await Api.resendEmployeeInvitation(empId);
+      final raw = res['data'] is Map ? res['data'] : res;
+      final inv = raw['invitation'] is Map ? raw['invitation'] as Map<String, dynamic> : null;
+      if (mounted) {
+        setState(() {
+          _invitationToken = inv?['token'] as String?;
+          _invitationUrl = inv?['url'] as String?;
+          _invitationLoading = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _invitationLoading = false);
+    }
+  }
+
+  Future<(String?, String?)> _ensureInvitation() async {
+    if (_invitationToken != null && _invitationToken!.isNotEmpty) {
+      return (_invitationToken, _invitationUrl);
+    }
+    final empId = widget.p.dbId ?? int.tryParse(RegExp(r'\d+').firstMatch(widget.p.id)?.group(0) ?? '') ?? 0;
+    if (!Api.isAuthenticated || empId <= 0) {
+      const demoToken = 'demo-invitation-token';
+      return (demoToken, 'http://localhost:3000/?token=$demoToken');
+    }
+    setState(() => _invitationLoading = true);
+    try {
+      final res = await Api.resendEmployeeInvitation(empId);
+      final raw = res['data'] is Map ? res['data'] : res;
+      final inv = raw['invitation'] is Map ? raw['invitation'] as Map<String, dynamic> : null;
+      final tok = inv?['token'] as String?;
+      final u = inv?['url'] as String?;
+      if (mounted) {
+        setState(() {
+          _invitationToken = tok;
+          _invitationUrl = u;
+          _invitationLoading = false;
+        });
+      }
+      return (tok, u);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _invitationLoading = false);
+        toast(context, 'Gagal mengambil tautan undangan.');
+      }
+      return (null, null);
+    }
+  }
+
+  void _copyLink() async {
+    final (tok, u) = await _ensureInvitation();
+    if (tok == null) return;
+    final link = u ?? 'http://localhost:8000/invitations/$tok';
+    Clipboard.setData(ClipboardData(text: link));
+    if (mounted) {
+      toast(context, 'Link aktivasi disalin ke clipboard!', icon: LucideIcons.copy);
+    }
+  }
+
+  void _openFromApp() async {
+    final (tok, _) = await _ensureInvitation();
+    if (tok == null) return;
+    DeepLink.remember(tok);
+    if (mounted) {
+      Navigator.of(context).push(fadeRoute(const InvitationSetPassword()));
+    }
+  }
+
+  Widget _buildActivationCard() {
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 4),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0FDF4),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFBBF7D0)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF16A34A).withOpacity(0.06),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFDCFCE7),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(LucideIcons.sparkles, size: 18, color: Color(0xFF16A34A)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Aktivasi Akun & Registrasi Wajah',
+                      style: T.title.copyWith(fontSize: 14, color: const Color(0xFF15803D)),
+                    ),
+                    Text(
+                      'Karyawan belum registrasi kata sandi & wajah',
+                      style: T.caption.copyWith(fontSize: 11, color: const Color(0xFF166534)),
+                    ),
+                  ],
+                ),
+              ),
+              if (_invitationLoading)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF16A34A)),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            'Salin link untuk dikirim ke karyawan, atau langsung buka dari aplikasi ini untuk verifikasi:',
+            style: T.small.copyWith(color: const Color(0xFF166534), height: 1.3),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _invitationLoading ? null : _copyLink,
+                  icon: const Icon(LucideIcons.copy, size: 15),
+                  label: const Text('Salin Link', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    foregroundColor: const Color(0xFF15803D),
+                    side: const BorderSide(color: Color(0xFF86EFAC)),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                    backgroundColor: Colors.white,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton.icon(
+                  onPressed: _invitationLoading ? null : _openFromApp,
+                  icon: const Icon(LucideIcons.smartphone, size: 15),
+                  label: const Text('Buka dari APK', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  style: ElevatedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                    backgroundColor: const Color(0xFF16A34A),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   void addNote() {
     final c = TextEditingController();
+    final empId = p.dbId ?? int.tryParse(RegExp(r'\d+').firstMatch(p.id)?.group(0) ?? '') ?? 0;
     showSheet(
       context,
       (ctx) => Padding(
@@ -549,9 +964,22 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
             child: Column(children: [
               Field(hint: 'Tulis catatan', controller: c, maxLines: 3),
               gap16,
-              Btn('Simpan Catatan', onTap: () {
-                if (c.text.trim().isEmpty) return;
-                setState(() => notes.insert(0, c.text.trim()));
+              Btn('Simpan Catatan', onTap: () async {
+                final text = c.text.trim();
+                if (text.isEmpty) return;
+                if (Api.isAuthenticated && empId > 0) {
+                  try {
+                    await Api.addHrEmployeeNote(empId, text);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    await _loadDetail();
+                    if (mounted) toast(context, 'Catatan HR disimpan ke database.');
+                    return;
+                  } catch (e) {
+                    if (mounted) toast(context, e is ApiError ? e.message : 'Gagal menyimpan catatan.');
+                    return;
+                  }
+                }
+                setState(() => notes.insert(0, text));
                 Navigator.pop(ctx);
                 toast(context, 'Catatan disimpan.');
               }),
@@ -563,7 +991,27 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
   }
 
   Widget _ringkasan() {
-    final risk = p.name == 'Fajar Nugroho';
+    final score = this.score;
+    final riskLevel = _detailData?['security']?['risk_level'] as String? ?? (score < 70 ? 'Tinggi' : (score < 85 ? 'Sedang' : 'Rendah'));
+    final isHighRisk = riskLevel == 'Tinggi';
+
+    final managerName = _detailData?['employee']?['manager']?['full_name'] as String? ?? bossOf(p);
+    final shiftName = _detailData?['shift_assignment']?['name'] as String? ?? _shifts[shiftOf(p)];
+    final locationName = _detailData?['work_location_assignment']?['name'] as String? ?? p.location;
+    final divRole = '${_detailData?['employee']?['division']?['name'] ?? p.division} · ${_detailData?['employee']?['job_title'] ?? p.role}';
+    final joinedDate = _detailData?['employee']?['employment_start'] as String? ?? '-';
+
+    final attMap = _detailData?['attendance'] as Map<String, dynamic>?;
+    final hadirCount = attMap?['hadir_count'] ?? 0;
+    final terlambatCount = attMap?['terlambat_count'] ?? 0;
+    final absenCount = attMap?['absen_count'] ?? 0;
+
+    final comp = _detailData?['compensation'] as Map<String, dynamic>?;
+    final totalMo = comp?['total_monthly'] != null ? double.tryParse(comp!['total_monthly'].toString()) : null;
+    final salaryPreview = totalMo != null ? rp(totalMo.round()) : 'Belum diatur';
+    final serverNotes = (_detailData?['hr_notes'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    final secEvents = (_detailData?['security']?['events'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       AppCard(
         child: Row(children: [
@@ -585,49 +1033,67 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
       AppCard(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         child: Divided([
-          InfoRow('Atasan langsung', bossOf(p), icon: LucideIcons.userCheck),
-          InfoRow('Shift', _shifts[shiftOf(p)], icon: LucideIcons.clock),
-          InfoRow('Lokasi kerja', p.location, icon: LucideIcons.mapPin),
-          InfoRow('Divisi · jabatan', '${p.division} · ${p.role}', icon: LucideIcons.briefcase),
-          const InfoRow('Bergabung', '3 Mar 2023', icon: LucideIcons.calendar),
+          InfoRow('Atasan langsung', managerName, icon: LucideIcons.userCheck),
+          InfoRow('Shift', shiftName, icon: LucideIcons.clock),
+          InfoRow('Lokasi kerja', locationName, icon: LucideIcons.mapPin),
+          InfoRow('Divisi · jabatan', divRole, icon: LucideIcons.briefcase),
+          InfoRow('Bergabung', joinedDate, icon: LucideIcons.calendar),
         ]),
       ),
-      Overline(risk ? 'PROFIL RISIKO [DL]' : 'PROFIL RISIKO'),
-      AppCard(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text('Tingkat risiko', style: T.bodyM)),
-            risk || score < 70
-                ? const Pill('Tinggi', icon: LucideIcons.triangleAlert, tone: Tone.danger)
-                : (score < 85 ? const Pill('Sedang', icon: LucideIcons.minus, tone: Tone.warning) : const Pill('Rendah', icon: LucideIcons.shieldCheck)),
+      const Overline('PROFIL RISIKO'),
+      Builder(builder: (_) {
+        final serverTasks = (_detailData?['tasks'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+        final completedTasks = serverTasks.where((t) => t['status'] == 'completed').length;
+        final taskRate = serverTasks.isEmpty ? 1.0 : (completedTasks / serverTasks.length).clamp(0.0, 1.0);
+        final secRisk = (secEvents.length / 5.0).clamp(0.0, 1.0);
+        final absenRisk = ((absenCount as num).toDouble() / 10.0).clamp(0.0, 1.0);
+        final lateRisk = ((terlambatCount as num).toDouble() / 10.0).clamp(0.0, 1.0);
+        final taskRisk = (1.0 - taskRate).clamp(0.0, 1.0);
+        return AppCard(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(children: [
+              Expanded(child: Text('Tingkat risiko', style: T.bodyM)),
+              isHighRisk
+                  ? const Pill('Tinggi', icon: LucideIcons.triangleAlert, tone: Tone.danger)
+                  : (score < 85 ? const Pill('Sedang', icon: LucideIcons.minus, tone: Tone.warning) : const Pill('Rendah', icon: LucideIcons.shieldCheck)),
+            ]),
+            gap12,
+            for (final (l, v) in [
+              ('Insiden keamanan', secRisk),
+              ('Pola absen', absenRisk),
+              ('Keterlambatan', lateRisk),
+              ('Beban tugas belum selesai', taskRisk),
+            ])
+              barRow(l, v, _dec(v), color: v >= .7 ? C.danger : (v >= .5 ? C.warning : C.primary)),
           ]),
-          gap12,
-          for (final (l, v) in risk
-              ? const [('Lokasi palsu', .93), ('Pola absen', .64), ('Keterlambatan', .35), ('Kualitas tugas', .30)]
-              : [('Lokasi palsu', .05), ('Pola absen', (100 - score) / 100), ('Keterlambatan', (100 - score) / 80), ('Kualitas tugas', (100 - score) / 120)])
-            barRow(l, v, _dec(v), color: v >= .7 ? C.danger : (v >= .5 ? C.warning : C.primary)),
-        ]),
-      ),
+        );
+      }),
       const Overline('30 HARI TERAKHIR'),
       AppCard(
         child: Row(children: [
-          for (final (v, l, c) in risk ? const [('15', 'Hadir', C.accent), ('4', 'Terlambat', C.warningText), ('2', 'Absen', C.dangerText)] : const [('20', 'Hadir', C.accent), ('2', 'Terlambat', C.warningText), ('0', 'Absen', C.dangerText)])
+          for (final (v, l, c) in [('$hadirCount', 'Hadir', C.accent), ('$terlambatCount', 'Terlambat', C.warningText), ('$absenCount', 'Absen', C.dangerText)])
             Expanded(child: Column(children: [Text(v, style: T.numM.copyWith(color: c)), Text(l, style: T.small)])),
         ]),
       ),
       gap12,
       Row(children: [
         Expanded(
-          child: AppCard(
-            radius: 20,
-            onTap: () => setState(() => tab = 2),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Tugas tepat waktu', style: T.small),
-              Text(risk ? '70%' : '88%', style: T.numM),
-              gap8,
-              Bar(risk ? .7 : .88),
-            ]),
-          ),
+          child: Builder(builder: (_) {
+            final serverTasks = (_detailData?['tasks'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+            final completedTasks = serverTasks.where((t) => t['status'] == 'completed').length;
+            final ratio = serverTasks.isEmpty ? 0.0 : (completedTasks / serverTasks.length).clamp(0.0, 1.0);
+            final pctStr = serverTasks.isEmpty ? '-' : '${(ratio * 100).round()}%';
+            return AppCard(
+              radius: 20,
+              onTap: () => setState(() => tab = 2),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text('Tugas selesai', style: T.small),
+                Text(pctStr, style: T.numM),
+                gap8,
+                Bar(ratio),
+              ]),
+            );
+          }),
         ),
         gap12,
         Expanded(
@@ -635,10 +1101,10 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
             radius: 20,
             onTap: () => setState(() => tab = 3),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Gaji Oktober', style: T.small),
-              Text(risk ? 'Rp 5.221.000' : rp(app.payroll.where((r) => r.who == p).firstOrNull?.takeHome ?? 6450000), style: T.title),
+              Text('Estimasi Gaji', style: T.small),
+              Text(salaryPreview, style: T.title),
               gap8,
-              Text('Belum dipublikasikan', style: T.small.copyWith(color: C.warningText)),
+              Text('Terdaftar di HR', style: T.small.copyWith(color: C.accent)),
             ]),
           ),
         ),
@@ -647,73 +1113,187 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
       AppCard(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         child: Divided([
-          for (final (icon, t, s, tone) in risk
-              ? const [
-                  (LucideIcons.mapPinOff, 'Terindikasi lokasi palsu', 'Rab, 7 Okt · 08.47 · skor 0,93', Tone.danger),
-                  (LucideIcons.mapPinOff, 'Terindikasi lokasi palsu', 'Jum, 2 Okt · 08.52 · skor 0,88', Tone.danger),
-                  (LucideIcons.smartphone, 'Ganti perangkat ditolak', 'Sen, 28 Sep · Vivo Y36', Tone.warning),
-                ]
-              : const [(LucideIcons.shieldCheck, 'Tidak ada kejadian', '90 hari terakhir', Tone.success)])
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
+          if (secEvents.isNotEmpty)
+            for (final ev in secEvents)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(children: [
+                  const IconTile(LucideIcons.shieldAlert, tone: Tone.warning, size: 34, round: true),
+                  gap12,
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(ev['event_type']?.toString() ?? 'Kejadian keamanan', style: T.bodyM),
+                      Text(ev['created_at']?.toString() ?? '', style: T.small),
+                    ]),
+                  ),
+                ]),
+              )
+          else
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 8),
               child: Row(children: [
-                IconTile(icon, tone: tone, size: 34, round: true),
+                IconTile(LucideIcons.shieldCheck, tone: Tone.success, size: 34, round: true),
                 gap12,
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(t, style: T.bodyM), Text(s, style: T.small)])),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Tidak ada insiden keamanan', style: T.bodyM), Text('Presensi dan login lolos verifikasi', style: T.small)])),
               ]),
             ),
         ]),
       ),
-      if (notes.isNotEmpty) ...[
+      if (serverNotes.isNotEmpty || notes.isNotEmpty) ...[
         const Overline('CATATAN HR'),
+        for (final sn in serverNotes)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: AppCard(
+              color: C.sageSoft,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(sn['body']?.toString() ?? '', style: T.body),
+                gap4,
+                Text('${sn['author_name'] ?? 'HR'} · ${sn['created_at'] ?? ''}', style: T.small),
+              ]),
+            ),
+          ),
         for (final n in notes) Padding(padding: const EdgeInsets.only(bottom: 8), child: AppCard(color: C.sageSoft, child: Text(n, style: T.body))),
       ],
       const Overline('TINDAKAN AKUN'),
       AppCard(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         child: Column(children: [
+          MenuRow(LucideIcons.keyRound, 'Reset kata sandi', subtitle: 'Buat password sementara baru untuk karyawan ini', onTap: () async {
+            final empId = p.dbId ?? 0;
+            if (!await confirm(context, title: 'Reset kata sandi ${p.name}?', message: 'Password sementara baru akan dibuat dan sesi lama akan dicabut.', action: 'Reset Sandi', icon: LucideIcons.keyRound) || !mounted) return;
+            if (Api.isAuthenticated && empId > 0) {
+              try {
+                final res = await Api.resetEmployeePassword(empId);
+                final tempPw = res['temporary_password']?.toString() ?? res['password']?.toString();
+                if (!mounted) return;
+                if (tempPw != null && tempPw.isNotEmpty) {
+                  await showDialog(
+                    context: context,
+                    builder: (dctx) => AlertDialog(
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                      title: const Text('Password Sementara Baru'),
+                      content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('Sampaikan password ini ke ${p.name} secara terpisah (tampil sekali saja):', style: T.caption),
+                        gap12,
+                        SelectableText(tempPw, style: T.h3.copyWith(color: C.primary)),
+                      ]),
+                      actions: [
+                        TextButton.icon(
+                          onPressed: () {
+                            Clipboard.setData(ClipboardData(text: tempPw));
+                            toast(context, 'Password disalin ke clipboard.');
+                          },
+                          icon: const Icon(LucideIcons.copy, size: 16),
+                          label: const Text('Salin'),
+                        ),
+                        Btn('Tutup', expand: false, onTap: () => Navigator.pop(dctx)),
+                      ],
+                    ),
+                  );
+                } else {
+                  toast(context, 'Kata sandi ${p.name} berhasil direset.');
+                }
+              } catch (e) {
+                if (mounted) toast(context, e is ApiError ? e.message : 'Gagal mereset kata sandi.');
+              }
+            }
+          }),
           MenuRow(LucideIcons.smartphone, 'Reset perangkat', subtitle: 'Karyawan harus login ulang di perangkat baru', onTap: () async {
-            if (await confirm(context, title: 'Reset perangkat ${p.name}?', message: 'Perangkat lama akan keluar otomatis.', action: 'Reset', icon: LucideIcons.smartphone) && mounted) {
+            final empId = p.dbId ?? int.tryParse(RegExp(r'\d+').firstMatch(p.id)?.group(0) ?? '') ?? 0;
+            if (!await confirm(context, title: 'Reset perangkat ${p.name}?', message: 'Perangkat lama akan keluar otomatis dan sesi aktif dicabut.', action: 'Reset', icon: LucideIcons.smartphone) || !mounted) return;
+            if (Api.isAuthenticated && empId > 0) {
+              try {
+                final res = await Api.resetHrEmployeeDevice(empId);
+                if (mounted) toast(context, res['message']?.toString() ?? 'Perangkat ${p.name} berhasil direset.');
+              } catch (e) {
+                if (mounted) toast(context, e is ApiError ? e.message : 'Gagal mereset perangkat.');
+              }
+            } else {
               toast(context, 'Perangkat ${p.name} direset.');
             }
           }),
-          MenuRow(LucideIcons.userX, 'Nonaktifkan karyawan', danger: true, onTap: () async {
-            if (await confirm(context, title: 'Nonaktifkan ${p.name}?', message: 'Karyawan tidak bisa clock-in sampai diaktifkan lagi.', action: 'Nonaktifkan', icon: LucideIcons.userX, danger: true) && mounted) {
-              toast(context, '${p.name} dinonaktifkan.');
-            }
-          }),
+          MenuRow(LucideIcons.trash2, 'Hapus karyawan permanen', subtitle: 'Hapus data profil, akun, dan presensi karyawan ini', danger: true, onTap: _deleting ? null : _deleteEmployee),
         ]),
       ),
     ]);
   }
 
-  Widget _kehadiran() => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        AppCard(
-          child: Column(children: [
-            const CardTitle('Oktober 2026'),
-            gap8,
-            MonthGrid(
-              year: 2026,
-              month: 10,
-              today: 7,
-              dots: p.name == 'Fajar Nugroho'
-                  ? const {1: C.accent, 2: C.danger, 5: C.warning, 6: C.accent, 7: C.danger}
-                  : {for (final d in octDays.where((d) => d.day <= 7)) d.day: d.status.dot},
-            ),
-            gap12,
-            const Legend([('Hadir', C.accent), ('Terlambat', C.warning), ('Absen', C.danger), ('Cuti', C.info)]),
-          ]),
-        ),
-        gap12,
-        AppCard(
-          child: Column(children: [
-            for (final (d, i, o) in const [('Rab, 7 Okt', '-', '-'), ('Sel, 6 Okt', '07.55', '17.04'), ('Sen, 5 Okt', '08.21', '17.10'), ('Jum, 2 Okt', '08.52', '17.00')])
+  Widget _kehadiran() {
+    final attMap = _detailData?['attendance'] as Map<String, dynamic>?;
+    final recentDays = (attMap?['recent_days'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      AppCard(
+        child: Column(children: [
+          CardTitle('Presensi Terkini (${bulan[app.now.month - 1]} ${app.now.year})'),
+          gap8,
+          MonthGrid(
+            year: app.now.year,
+            month: app.now.month,
+            today: app.now.day,
+            dots: {
+              for (final r in recentDays)
+                if (r['day'] is int)
+                  r['day'] as int: (r['status'] == 'hadir'
+                      ? C.accent
+                      : (r['status'] == 'terlambat' ? C.warning : (r['status'] == 'cuti' ? C.info : C.danger))),
+            },
+          ),
+          gap12,
+          const Legend([('Hadir', C.accent), ('Terlambat', C.warning), ('Absen', C.danger), ('Cuti', C.info)]),
+        ]),
+      ),
+      gap12,
+      AppCard(
+        child: Column(children: [
+          if (recentDays.isNotEmpty)
+            for (final r in recentDays)
+              InfoRow(r['label'] as String? ?? '', r['clock_in'] == '-' ? 'Belum clock-in' : '${r['clock_in']} - ${r['clock_out']}', icon: LucideIcons.calendarDays)
+          else
+            for (final (d, i, o) in const [('Hari ini', '-', '-'), ('Kemarin', '-', '-')])
               InfoRow(d, i == '-' ? 'Belum clock-in' : '$i - $o', icon: LucideIcons.calendarDays),
-          ]),
-        ),
-      ]);
+        ]),
+      ),
+    ]);
+  }
 
   Widget _tugas() {
+    final serverTasks = (_detailData?['tasks'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    if (Api.isAuthenticated && _detailData != null) {
+      if (serverTasks.isEmpty) {
+        return const EmptyState(icon: LucideIcons.clipboardList, title: 'Belum ada tugas', message: 'Tugas yang diberikan akan muncul di sini.');
+      }
+      return Column(children: [
+        for (final t in serverTasks)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: AppCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text(t['title']?.toString() ?? 'Tugas', style: T.title)),
+                  Pill(
+                    switch (t['status']?.toString()) {
+                      'completed' => 'Selesai',
+                      'submitted' => 'Review',
+                      'in_progress' => 'Berjalan',
+                      'revision_requested' => 'Revisi',
+                      _ => 'Ditugaskan',
+                    },
+                    tone: t['status'] == 'completed' ? Tone.success : (t['status'] == 'revision_requested' ? Tone.warning : Tone.info),
+                  ),
+                ]),
+                if ((t['description']?.toString() ?? '').isNotEmpty) ...[
+                  gap4,
+                  Text(t['description'].toString(), style: T.caption, maxLines: 2, overflow: TextOverflow.ellipsis),
+                ],
+                gap8,
+                Bar(((t['progress_percent'] as num?)?.toDouble() ?? 0) / 100, height: 5),
+              ]),
+            ),
+          ),
+      ]);
+    }
     final mine = app.hrTasks.where((t) => t.assignees.contains(p.name)).toList();
     if (mine.isEmpty) return const EmptyState(icon: LucideIcons.clipboardList, title: 'Belum ada tugas', message: 'Tugas yang diberikan akan muncul di sini.');
     return Column(children: [
@@ -723,14 +1303,20 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
 
   Widget _gaji() {
     final row = app.payroll.where((r) => r.who == p).firstOrNull;
+    final comp = _detailData?['compensation'] as Map<String, dynamic>?;
+    final baseSalary = comp?['base_salary'] != null ? rp(double.tryParse(comp!['base_salary'].toString())?.round() ?? 0) : 'Belum diatur';
+    final transAllowance = comp?['transport_allowance'] != null ? rp(double.tryParse(comp!['transport_allowance'].toString())?.round() ?? 0) : 'Rp 0';
+    final mealAllowance = comp?['meal_allowance'] != null ? rp(double.tryParse(comp!['meal_allowance'].toString())?.round() ?? 0) : 'Rp 0';
+    final takeHomeStr = comp?['total_monthly'] != null ? rp(double.tryParse(comp!['total_monthly'].toString())?.round() ?? 0) : (row != null ? rp(row.takeHome) : 'Belum diatur');
+
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       AppCard(
         child: Column(children: [
-          InfoRow('Gaji pokok', 'Rp 4.800.000', icon: LucideIcons.banknote),
-          const InfoRow('Transport', 'Rp 575.000', icon: LucideIcons.bus),
-          const InfoRow('Makan', 'Rp 690.000', icon: LucideIcons.utensils),
+          InfoRow('Gaji pokok', baseSalary, icon: LucideIcons.banknote),
+          InfoRow('Transport', transAllowance, icon: LucideIcons.bus),
+          InfoRow('Makan', mealAllowance, icon: LucideIcons.utensils),
           const Divider(height: 20),
-          InfoRow('Take-home Oktober', row != null ? rp(row.takeHome) : 'Rp 5.221.000'),
+          InfoRow('Total Bulanan', takeHomeStr),
         ]),
       ),
       if (row != null) ...[
@@ -741,53 +1327,126 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
   }
 
   Widget _izin() {
+    final serverReqs = (_detailData?['requests'] as List?)?.cast<Map<String, dynamic>>() ?? const [];
+    if (Api.isAuthenticated && _detailData != null) {
+      if (serverReqs.isEmpty) {
+        return const EmptyState(icon: LucideIcons.fileText, title: 'Belum ada pengajuan', message: 'Izin dan cuti karyawan muncul di sini.');
+      }
+      return Column(children: [
+        for (final r in serverReqs)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: AppCard(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(child: Text((r['type']?.toString() ?? 'Izin').toUpperCase(), style: T.title)),
+                  Pill(
+                    switch (r['status']?.toString()) {
+                      'approved' => 'Disetujui',
+                      'rejected' => 'Ditolak',
+                      'cancelled' => 'Dibatalkan',
+                      _ => 'Menunggu',
+                    },
+                    tone: r['status'] == 'approved' ? Tone.success : (r['status'] == 'rejected' ? Tone.danger : Tone.warning),
+                  ),
+                ]),
+                gap4,
+                Text('${r['start_date'] ?? '-'} s/d ${r['end_date'] ?? '-'}', style: T.small),
+                if ((r['reason']?.toString() ?? '').isNotEmpty) ...[
+                  gap4,
+                  Text(r['reason'].toString(), style: T.body),
+                ],
+              ]),
+            ),
+          ),
+      ]);
+    }
     final list = app.approvals.where((r) => r.who == p).toList();
     if (list.isEmpty) return const EmptyState(icon: LucideIcons.fileText, title: 'Belum ada pengajuan', message: 'Izin dan cuti karyawan muncul di sini.');
     return Column(children: [for (final r in list) Padding(padding: const EdgeInsets.only(bottom: 10), child: ApprovalCard(r))]);
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: app,
-        builder: (context, _) => Screen(
-          header: TopBar('Detail Karyawan', actions: [CircleBtn(LucideIcons.ellipsisVertical, tooltip: 'Lainnya', onTap: addNote)]),
-          children: [
-            gap8,
-            Center(child: Avatar(p.initials, size: 72, dot: p.status.dot)),
+  Widget build(BuildContext context) {
+    final st = currentStatus;
+    return ListenableBuilder(
+      listenable: app,
+      builder: (context, _) => Screen(
+        header: TopBar('Detail Karyawan', actions: [
+          CircleBtn(LucideIcons.trash2, fg: C.danger, bg: C.dangerSubtle, tooltip: 'Hapus Karyawan', onTap: _deleting ? null : _deleteEmployee),
+          CircleBtn(LucideIcons.ellipsisVertical, tooltip: 'Lainnya', onTap: addNote),
+        ]),
+        children: [
+          if (_detailLoading) const Padding(padding: EdgeInsets.symmetric(vertical: 4), child: LinearProgressIndicator(minHeight: 2, color: C.accent)),
+          gap8,
+          Center(child: Avatar(p.initials, size: 72, dot: st.dot)),
+          gap12,
+          Center(child: Text(p.name, style: T.h2)),
+          Center(child: Text('${p.id} · ${p.role} · ${p.division}', style: T.caption)),
+          gap8,
+          Center(child: Pill('${st.label} hari ini', icon: st.icon, tone: st.tone)),
+          if (st == Att.menunggu || !p.faceOk) ...[
             gap12,
-            Center(child: Text(p.name, style: T.h2)),
-            Center(child: Text('${p.id} · ${p.role} · ${p.division}', style: T.caption)),
-            gap8,
-            Center(child: Pill('${p.status.label} hari ini', icon: p.status.icon, tone: p.status.tone)),
-            gap16,
-            Row(children: [
-              for (final (icon, l, on) in [
-                (LucideIcons.bellRing, 'Kirim pengingat', () => toast(context, 'Pengingat dikirim ke ${p.name}.')),
-                (LucideIcons.clipboardPlus, 'Beri tugas', () => push(context, CreateTask(assignee: p.name))),
-                (LucideIcons.notebookPen, 'Tambah catatan', addNote),
-                (LucideIcons.phone, 'Hubungi', () => toast(context, 'Membuka WhatsApp ${p.name}.')),
-              ])
-                Expanded(
-                  child: InkWell(
-                    onTap: on,
-                    borderRadius: BorderRadius.circular(16),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: Column(children: [IconTile(icon, size: 44, round: true), gap4, Text(l, style: T.small, textAlign: TextAlign.center)]),
-                    ),
+            _buildActivationCard(),
+          ],
+          gap16,
+          Row(children: [
+            for (final (icon, l, on) in [
+              (
+                LucideIcons.bellRing,
+                'Kirim pengingat',
+                () async {
+                  final empId = p.dbId ?? int.tryParse(RegExp(r'\d+').firstMatch(p.id)?.group(0) ?? '') ?? 0;
+                  if (Api.isAuthenticated && empId > 0) {
+                    try {
+                      final res = await Api.remindHrEmployee(empId);
+                      if (mounted) toast(context, res['message']?.toString() ?? 'Pengingat dikirim ke ${p.name}.');
+                    } catch (e) {
+                      if (mounted) toast(context, e is ApiError ? e.message : 'Gagal mengirim pengingat.');
+                    }
+                  } else {
+                    toast(context, 'Pengingat dikirim ke ${p.name}.');
+                  }
+                }
+              ),
+              (LucideIcons.clipboardPlus, 'Beri tugas', () => push(context, CreateTask(assignee: p.name))),
+              (LucideIcons.notebookPen, 'Tambah catatan', addNote),
+              (
+                LucideIcons.phone,
+                'Hubungi',
+                () {
+                  final phone = _detailData?['employee']?['phone_e164']?.toString() ?? '';
+                  if (phone.isNotEmpty) {
+                    Clipboard.setData(ClipboardData(text: phone));
+                    toast(context, 'Nomor $phone disalin ke clipboard.', icon: LucideIcons.copy);
+                  } else {
+                    toast(context, 'Nomor telepon ${p.name} belum terdaftar.');
+                  }
+                }
+              ),
+            ])
+              Expanded(
+                child: InkWell(
+                  onTap: on,
+                  borderRadius: BorderRadius.circular(16),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Column(children: [IconTile(icon, size: 44, round: true), gap4, Text(l, style: T.small, textAlign: TextAlign.center)]),
                   ),
                 ),
-            ]),
-            gap16,
-            ChipBar(const ['Ringkasan', 'Kehadiran', 'Tugas', 'Gaji', 'Izin'], tab, (i) => setState(() => tab = i), padding: EdgeInsets.zero),
-            gap12,
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              child: KeyedSubtree(key: ValueKey(tab), child: [_ringkasan, _kehadiran, _tugas, _gaji, _izin][tab]()),
-            ),
-          ],
-        ),
-      );
+              ),
+          ]),
+          gap16,
+          ChipBar(const ['Ringkasan', 'Kehadiran', 'Tugas', 'Gaji', 'Izin'], tab, (i) => setState(() => tab = i), padding: EdgeInsets.zero),
+          gap12,
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 180),
+            child: KeyedSubtree(key: ValueKey(tab), child: [_ringkasan, _kehadiran, _tugas, _gaji, _izin][tab]()),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 // ---------------------------------------------------------------- C02 pantau lokasi
@@ -802,33 +1461,73 @@ class LiveMonitor extends StatefulWidget {
 class _LiveMonitorState extends State<LiveMonitor> {
   late int tab = widget.tab;
   String q = '';
+  bool _loading = false;
+  List<LiveAttendanceItem> _live = [];
+  List<SecurityIncidentItem> _incidents = [];
+  final _incidentIds = <Incident, int>{};
 
-  static const _pins = [
-    MapPin(Alignment(-.1, -.05), C.accent),
-    MapPin(Alignment(.12, .08), C.accent),
-    MapPin(Alignment(-.2, .15), C.accent),
-    MapPin(Alignment(.05, -.2), C.accent),
-    MapPin(Alignment(.55, -.45), C.warning, size: 14),
-    MapPin(Alignment(-.6, .4), C.danger, size: 16),
-    MapPin(Alignment(.7, .3), C.danger, size: 16),
-    MapPin(Alignment(-.45, -.55), C.danger, size: 16),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _fetch();
+  }
+
+  Future<void> _fetch() async {
+    if (!Api.isAuthenticated) return;
+    if (mounted) setState(() => _loading = true);
+    try {
+      final results = await Future.wait([
+        Api.getHrLiveAttendance().catchError((_) => <LiveAttendanceItem>[]),
+        Api.getHrIncidents(status: 'pending').catchError((_) => <SecurityIncidentItem>[]),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _live = results[0] as List<LiveAttendanceItem>;
+        _incidents = results[1] as List<SecurityIncidentItem>;
+        _loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Incident _toIncident(SecurityIncidentItem item) {
+    final p = Person(item.name, item.role, item.division, item.employeeNumber);
+    final sigs = <(IconData, String, String)>[
+      for (final s in item.signals)
+        (LucideIcons.shieldAlert, s['title']?.toString() ?? 'Sinyal anomali', s['detail']?.toString() ?? ''),
+    ];
+    final inc = Incident(
+      p,
+      item.time,
+      item.place,
+      item.reason,
+      item.risk,
+      sigs,
+      device: item.device,
+      os: item.os,
+    );
+    _incidentIds[inc] = item.id;
+    return inc;
+  }
 
   Future<void> open(Incident inc) async {
     final r = await push<String>(context, IncidentDetail(inc));
     if (r == null || !mounted) return;
-    final i = app.incidents.indexOf(inc);
-    if (i < 0) return;
-    app.incidents.removeAt(i);
-    app.touch();
+    final incId = _incidentIds[inc];
+    if (Api.isAuthenticated && incId != null && incId > 0) {
+      try {
+        await Api.resolveHrIncident(incId, action: r == 'tolak' ? 'reject' : 'valid');
+        await _fetch();
+      } catch (e) {
+        if (mounted) toast(context, e is ApiError ? e.message : 'Gagal memperbarui insiden.');
+        return;
+      }
+    }
+    if (!mounted) return;
     toast(
       context,
       r == 'tolak' ? 'Absen ${inc.who.name} ditolak' : 'Absen ${inc.who.name} ditandai valid',
-      action: 'Batalkan',
-      onAction: () {
-        app.incidents.insert(i.clamp(0, app.incidents.length), inc);
-        app.touch();
-      },
     );
   }
 
@@ -858,36 +1557,69 @@ class _LiveMonitorState extends State<LiveMonitor> {
         ]),
       );
 
-  Widget _liveCard(LiveEntry e) => AppCard(
-        padding: const EdgeInsets.all(14),
-        radius: 20,
-        onTap: () => push(context, EmployeeDetail(e.who)),
-        child: Row(children: [
-          Avatar(e.who.initials, size: 42, dot: e.state == 'luar' ? C.warning : C.accent),
-          gap12,
-          Expanded(
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(e.who.name, style: T.title),
-              Text(e.distance ?? 'Di dalam area · ${e.place}', style: T.small),
-            ]),
-          ),
-          Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text(e.time, style: T.numS),
-            e.state == 'luar' ? const Pill('Di luar area', tone: Tone.warning) : const Pill('Di dalam', icon: LucideIcons.check),
+  Widget _liveCard(LiveAttendanceItem e) {
+    final p = Person(e.name, e.jobTitle, e.division, e.employeeNumber, dbId: e.employeeId);
+    return AppCard(
+      padding: const EdgeInsets.all(14),
+      radius: 20,
+      onTap: () => push(context, EmployeeDetail(p)),
+      child: Row(children: [
+        Avatar(e.initials, size: 42, dot: e.state == 'luar' ? C.warning : (e.clockIn != null ? C.accent : C.text3)),
+        gap12,
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(e.name, style: T.title),
+            Text(e.distance ?? '${e.statusLabel} · ${e.place}', style: T.small),
           ]),
+        ),
+        Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+          Text(e.clockIn ?? '--.--', style: T.numS),
+          e.state == 'luar'
+              ? const Pill('Di luar area', tone: Tone.warning)
+              : (e.clockIn != null ? Pill(e.statusLabel, icon: LucideIcons.check) : const Pill('Belum absen', tone: Tone.neutral)),
         ]),
-      );
+      ]),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
         listenable: app,
         builder: (context, _) {
-          final inc = app.incidents.where((i) => _match(i.who)).toList();
-          final live = liveEntries.where((e) => _match(e.who) && (tab != 1 || e.state == 'luar')).toList();
+          final allIncidents = _incidents.map(_toIncident).toList();
+          final inc = allIncidents.where((i) => _match(i.who)).toList();
+          final live = _live.where((e) => (q.isEmpty || e.name.toLowerCase().contains(q.toLowerCase())) && (tab != 1 || e.state == 'luar')).toList();
+          final totalClockIn = _live.where((e) => e.clockIn != null).length;
+          final totalOutside = _live.where((e) => e.state == 'luar').length;
+          final officeItem = _live.where((e) => e.officeLat != null && e.officeLng != null).firstOrNull;
+          final geoPins = <GeoPin>[
+            for (final e in _live)
+              if (e.latitude != null && e.longitude != null)
+                GeoPin(
+                  e.latitude!,
+                  e.longitude!,
+                  e.state == 'luar' ? C.warning : C.accent,
+                  label: e.initials,
+                  size: e.state == 'luar' ? 15 : 13,
+                ),
+            for (final i in _incidents)
+              if (i.latitude != null && i.longitude != null)
+                GeoPin(i.latitude!, i.longitude!, C.danger, label: i.initials, size: 16),
+          ];
           return Scaffold(
             backgroundColor: C.bg,
             body: Stack(children: [
-              const Positioned.fill(child: MapBox(height: double.infinity, radius: 0, fenceSize: .3, pins: _pins)),
+              Positioned.fill(
+                child: MapBox(
+                  height: double.infinity,
+                  radius: 0,
+                  latitude: officeItem?.officeLat,
+                  longitude: officeItem?.officeLng,
+                  fenceRadiusM: (officeItem?.officeRadiusM ?? 100).toDouble(),
+                  geoPins: geoPins,
+                  zoom: 16.0,
+                ),
+              ),
               SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -914,10 +1646,7 @@ class _LiveMonitorState extends State<LiveMonitor> {
                       ),
                     ),
                     gap8,
-                    CircleBtn(LucideIcons.slidersHorizontal, bg: Colors.white, tooltip: 'Filter', onTap: () async {
-                      final r = await pickOne(context, 'Tampilkan', const ['Semua', 'Di luar area', 'Terindikasi palsu'], tab);
-                      if (r != null) setState(() => tab = r);
-                    }),
+                    CircleBtn(LucideIcons.refreshCw, bg: Colors.white, tooltip: 'Muat ulang', onTap: _fetch),
                   ]),
                 ),
               ),
@@ -936,11 +1665,11 @@ class _LiveMonitorState extends State<LiveMonitor> {
                     Center(child: Container(width: 40, height: 4, decoration: BoxDecoration(color: C.border, borderRadius: BorderRadius.circular(2)))),
                     gap12,
                     Text('Aktivitas lokasi hari ini', style: T.h3),
-                    Text('195 clock-in · diperbarui 09.41', style: T.caption),
+                    Text(_loading ? 'Memuat data kehadiran...' : '$totalClockIn clock-in · diperbarui ${hm(app.now)}', style: T.caption),
                     gap12,
-                    ChipBar(['Semua 195', 'Di Luar Area 6', 'Terindikasi Palsu ${app.incidents.length}'], tab, (i) => setState(() => tab = i), padding: EdgeInsets.zero),
+                    ChipBar(['Semua ${_live.length}', 'Di Luar Area $totalOutside', 'Anomali ${allIncidents.length}'], tab, (i) => setState(() => tab = i), padding: EdgeInsets.zero),
                     gap12,
-                    if (tab != 1 && app.incidents.isNotEmpty) ...[
+                    if (tab != 1 && allIncidents.isNotEmpty) ...[
                       AppCard(
                         color: C.dangerSubtle,
                         padding: const EdgeInsets.all(14),
@@ -949,20 +1678,25 @@ class _LiveMonitorState extends State<LiveMonitor> {
                           Row(children: [
                             const Icon(LucideIcons.shieldAlert, size: 16, color: C.dangerText),
                             gap8,
-                            Expanded(child: Text('Risiko lokasi palsu [DL]', style: T.title.copyWith(color: C.dangerText))),
-                            Text('${app.incidents.where((i) => i.high).length} tinggi', style: T.small.copyWith(color: C.dangerText)),
+                            Expanded(child: Text('Risiko anomali lokasi & keamanan', style: T.title.copyWith(color: C.dangerText))),
+                            Text('${allIncidents.where((i) => i.high).length} tinggi', style: T.small.copyWith(color: C.dangerText)),
                           ]),
                           gap8,
-                          StackBar([for (final i in app.incidents) (1 / app.incidents.length, i.high ? C.danger : C.warning)], height: 8),
+                          StackBar([for (final i in allIncidents) (1 / allIncidents.length, i.high ? C.danger : C.warning)], height: 8),
                         ]),
                       ),
                       gap12,
                     ],
-                    if (tab == 2 && inc.isEmpty) const EmptyState(icon: LucideIcons.shieldCheck, title: 'Semua sudah ditinjau', message: 'Tidak ada lokasi palsu yang tersisa.'),
+                    if (tab == 2 && inc.isEmpty) const EmptyState(icon: LucideIcons.shieldCheck, title: 'Semua sudah ditinjau', message: 'Tidak ada anomali yang tersisa.'),
                     if (tab != 1) for (final i in inc) Padding(padding: const EdgeInsets.only(bottom: 10), child: _incidentCard(i)),
                     if (tab != 2) ...[
-                      if (tab == 0) const Overline('CLOCK-IN TERBARU', padding: EdgeInsets.fromLTRB(4, 8, 4, 10)),
-                      for (final e in live) Padding(padding: const EdgeInsets.only(bottom: 10), child: _liveCard(e)),
+                      if (tab == 0) const Overline('KEHADIRAN HARI INI', padding: EdgeInsets.fromLTRB(4, 8, 4, 10)),
+                      if (_loading && live.isEmpty)
+                        const SkelList(n: 3, h: 72)
+                      else if (live.isEmpty)
+                        const EmptyState(icon: LucideIcons.mapPin, title: 'Belum ada aktivitas', message: 'Data clock-in karyawan hari ini akan muncul di sini.')
+                      else
+                        for (final e in live) Padding(padding: const EdgeInsets.only(bottom: 10), child: _liveCard(e)),
                     ],
                   ]),
                 ),
@@ -1027,7 +1761,7 @@ class _IncidentDetailState extends State<IncidentDetail> {
             gap8,
             Bar(inc.risk, color: inc.high ? C.danger : C.warning, bg: Colors.white),
             gap4,
-            Text('Skor model deteksi [DL]', style: T.small),
+            Text('Skor risiko anomali', style: T.small),
           ]),
         ),
         Overline('SINYAL TERDETEKSI · ${inc.signals.length} DARI 6'),
@@ -1049,17 +1783,22 @@ class _IncidentDetailState extends State<IncidentDetail> {
         Row(children: [
           Expanded(child: AspectRatio(aspectRatio: .8, child: ClipRRect(borderRadius: BorderRadius.circular(16), child: const FaceArt()))),
           gap12,
-          const Expanded(child: AspectRatio(aspectRatio: .8, child: MapBox(height: double.infinity, fenceSize: .5, pins: [MapPin(Alignment(.7, -.6), C.danger, size: 16)]))),
+          const Expanded(
+            child: AspectRatio(
+              aspectRatio: .8,
+              child: MapBox(height: double.infinity, interactive: false, zoom: 15.0),
+            ),
+          ),
         ]),
         gap8,
-        Text('-7.7829, 110.3671 · akurasi 3 m · 2,3 km dari ${inc.place}', style: T.small),
+        Text('Lokasi terdeteksi di luar radius ${inc.place}', style: T.small),
         const Overline('PERANGKAT'),
         AppCard(
           child: Column(children: [
             InfoRow('Perangkat', inc.device, icon: LucideIcons.smartphone),
             InfoRow('Sistem', inc.os, icon: LucideIcons.cpu),
-            const InfoRow('Terdaftar sejak', '12 Jan 2026', icon: LucideIcons.calendar),
-            const InfoRow('Jaringan', 'Telkomsel 4G', icon: LucideIcons.signal),
+            InfoRow('Waktu kejadian', inc.time, icon: LucideIcons.clock),
+            InfoRow('Lokasi', inc.place, icon: LucideIcons.mapPin),
           ]),
         ),
         const Overline('CATATAN AUDIT'),

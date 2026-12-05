@@ -1,10 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../api.dart';
 import '../data.dart';
 import '../main.dart';
+import '../models/administrative_request.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../visuals.dart';
@@ -37,6 +41,32 @@ class LeavePage extends StatefulWidget {
 
 class _LeavePageState extends State<LeavePage> {
   var type = LeaveType.sakit;
+  LeaveSummary? summary;
+  bool loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSummary();
+    if (Api.isAuthenticated) {
+      app.fetchRequests();
+    }
+  }
+
+  Future<void> _loadSummary() async {
+    if (!Api.isAuthenticated) return;
+    setState(() => loading = true);
+    try {
+      final s = await Api.getLeaveSummary();
+      if (!mounted) return;
+      setState(() {
+        summary = s;
+        loading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => loading = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -52,7 +82,14 @@ class _LeavePageState extends State<LeavePage> {
         ),
       );
 
-  List<Widget> _create(BuildContext context) => [
+  List<Widget> _create(BuildContext context) {
+    final total = summary?.annualQuota ?? 12;
+    final used = summary?.annualUsed.toInt() ?? 0;
+    final pending = summary?.annualPending.toInt() ?? 0;
+    final rem = summary?.annualRemaining.toInt() ?? (total - used);
+    final ratio = total > 0 ? (rem / total).clamp(0.0, 1.0) : 0.0;
+
+    return [
         gap8,
         AppCard(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -62,14 +99,14 @@ class _LeavePageState extends State<LeavePage> {
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Text('Sisa cuti tahunan', style: T.caption),
-                  Text.rich(TextSpan(children: [TextSpan(text: '9', style: T.numL.copyWith(color: C.primary)), TextSpan(text: ' dari 12 hari', style: T.bodyM)])),
+                  Text.rich(TextSpan(children: [TextSpan(text: '$rem', style: T.numL.copyWith(color: C.primary)), TextSpan(text: ' dari $total hari', style: T.bodyM)])),
                 ]),
               ),
             ]),
             gap12,
-            const Bar(9 / 12, color: C.accent, height: 8),
+            Bar(ratio, color: C.accent, height: 8),
             gap8,
-            Text('Terpakai 3 hari · Cuti Tahunan 14 sampai 16 Okt', style: T.small),
+            Text('Terpakai $used hari${pending > 0 ? ' · Menunggu $pending hari' : ''}', style: T.small),
           ]),
         ),
         const Overline('LANGKAH 1 DARI 2 · PILIH JENIS'),
@@ -90,13 +127,16 @@ class _LeavePageState extends State<LeavePage> {
         gap12,
         Btn('Lanjut', icon: LucideIcons.arrowRight, onTap: () => push(context, LeaveForm(type), root: true)),
       ];
+  }
 
-  List<Widget> _status(BuildContext context) => [
+  List<Widget> _status(BuildContext context) {
+    final list = app.userLeaves;
+    return [
         gap8,
-        if (app.leaves.isEmpty)
+        if (list.isEmpty)
           const EmptyState(icon: LucideIcons.fileText, title: 'Belum ada pengajuan', message: 'Pengajuan izin, cuti dan sakit yang kamu kirim akan muncul di sini.')
         else
-          for (final r in app.leaves)
+          for (final r in list)
             Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: AppCard(
@@ -117,16 +157,25 @@ class _LeavePageState extends State<LeavePage> {
                     Btn('Batalkan pengajuan', kind: BtnKind.light, icon: LucideIcons.x, height: 48, onTap: () async {
                       final ok = await confirm(context, title: 'Batalkan pengajuan?', message: '${r.type.label} ${r.range} akan ditarik dan tidak diproses atasan.', action: 'Batalkan Pengajuan', icon: LucideIcons.x, danger: true);
                       if (!ok || !context.mounted) return;
+                      if (r.id != null && Api.isAuthenticated) {
+                        try {
+                          await Api.cancelAdministrativeRequest(r.id!);
+                          await app.fetchRequests();
+                        } catch (_) {}
+                      }
                       app.leaves.remove(r);
                       app.approvals.remove(r);
                       app.touch();
-                      toast(context, 'Pengajuan ${r.type.label.toLowerCase()} dibatalkan.', aboveNav: true);
+                      if (context.mounted) {
+                        toast(context, 'Pengajuan ${r.type.label.toLowerCase()} dibatalkan.', aboveNav: true);
+                      }
                     }),
                   ],
                 ]),
               ),
             ),
       ];
+  }
 }
 
 /// Vertical approval timeline: (title, detail, tone of the dot).
@@ -175,22 +224,54 @@ class LeaveForm extends StatefulWidget {
 
 class _LeaveFormState extends State<LeaveForm> {
   late var type = widget.type;
-  late DateTime start = type == LeaveType.sakit ? DateTime(2026, 10, 6) : DateTime(2026, 10, 8);
-  late DateTime end = type == LeaveType.sakit ? DateTime(2026, 10, 8) : start;
+  late DateTime start = app.now;
+  late DateTime end = start;
   int durasi = 0;
-  late final reason = TextEditingController(text: type == LeaveType.sakit ? _sakitReason : '');
-  String delegate = 'Budi Santoso';
-  String contact = '0812 3456 7821';
+  late final reason = TextEditingController();
+  String delegate = 'Pilih rekan kerja';
+  late String contact = app.profile?.employee.phoneE164 ?? '';
   String? file;
+  List<int>? fileBytes;
   double? upload;
   Timer? timer;
   bool tried = false;
+  List<Map<String, dynamic>> colleagues = [];
+  int remainingQuota = 12;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadColleagues();
+  }
+
+  Future<void> _loadColleagues() async {
+    if (!Api.isAuthenticated) return;
+    try {
+      final results = await Future.wait([
+        Api.getColleagues().catchError((_) => <dynamic>[]),
+        Api.getLeaveSummary().then<LeaveSummary?>((v) => v).catchError((_) => null),
+      ]);
+      final list = results[0] as List<dynamic>;
+      final summary = results[1] as LeaveSummary?;
+      if (mounted) {
+        setState(() {
+          colleagues = list.whereType<Map<String, dynamic>>().toList();
+          if (colleagues.isNotEmpty && delegate == 'Pilih rekan kerja') {
+            delegate = colleagues.first['full_name']?.toString() ?? 'Pilih rekan kerja';
+          }
+          if (summary != null) {
+            remainingQuota = summary.annualRemaining.floor();
+          }
+        });
+      }
+    } catch (_) {}
+  }
 
   static const _durasi = ['Sehari penuh', 'Setengah hari pagi', 'Setengah hari siang'];
 
   int get days => workDays(start, end);
   bool get needsFile => type == LeaveType.dinas || (type == LeaveType.sakit && days > 1);
-  bool get overQuota => type == LeaveType.tahunan && days > 9;
+  bool get overQuota => type == LeaveType.tahunan && days > remainingQuota;
   String get fileLabel => type == LeaveType.dinas ? 'Surat tugas' : 'Surat dokter';
 
   List<String> get errors => [
@@ -230,7 +311,9 @@ class _LeaveFormState extends State<LeaveForm> {
       );
 
   void pickDate(bool isStart) {
-    var month = (isStart ? start : end).month;
+    var dt = isStart ? start : end;
+    var year = dt.year;
+    var month = dt.month;
     showSheet(
       context,
       (ctx) => StatefulBuilder(
@@ -240,18 +323,32 @@ class _LeaveFormState extends State<LeaveForm> {
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
             child: Column(children: [
               Row(children: [
-                CircleBtn(LucideIcons.chevronLeft, size: 40, bg: C.sageSoft, tooltip: 'Bulan sebelumnya', onTap: month > 10 ? () => set(() => month--) : null),
-                Expanded(child: Text('${bulan[month - 1]} 2026', textAlign: TextAlign.center, style: T.h3)),
-                CircleBtn(LucideIcons.chevronRight, size: 40, bg: C.sageSoft, tooltip: 'Bulan berikutnya', onTap: month < 12 ? () => set(() => month++) : null),
+                CircleBtn(LucideIcons.chevronLeft, size: 40, bg: C.sageSoft, tooltip: 'Bulan sebelumnya', onTap: () => set(() {
+                  if (month == 1) {
+                    month = 12;
+                    year--;
+                  } else {
+                    month--;
+                  }
+                })),
+                Expanded(child: Text('${bulan[month - 1]} $year', textAlign: TextAlign.center, style: T.h3)),
+                CircleBtn(LucideIcons.chevronRight, size: 40, bg: C.sageSoft, tooltip: 'Bulan berikutnya', onTap: () => set(() {
+                  if (month == 12) {
+                    month = 1;
+                    year++;
+                  } else {
+                    month++;
+                  }
+                })),
               ]),
               gap12,
               MonthGrid(
-                year: 2026,
+                year: year,
                 month: month,
-                today: month == 10 ? 7 : null,
-                selected: (isStart ? start : end).month == month ? (isStart ? start : end).day : null,
+                today: (month == app.now.month && year == app.now.year) ? app.now.day : null,
+                selected: (isStart ? start : end).month == month && (isStart ? start : end).year == year ? (isStart ? start : end).day : null,
                 onTap: (d) {
-                  final v = DateTime(2026, month, d);
+                  final v = DateTime(year, month, d);
                   setState(() {
                     if (isStart) {
                       start = v;
@@ -274,39 +371,69 @@ class _LeaveFormState extends State<LeaveForm> {
         context,
         (ctx) => Column(mainAxisSize: MainAxisSize.min, children: [
           const SheetHead('Delegasi tugas', subtitle: 'Rekan yang menggantikan selama kamu tidak masuk'),
-          for (final p in employees.where((e) => e.division == 'Operasional' && e != rina))
-            ListTile(
-              contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-              leading: Avatar(p.initials),
-              title: Text(p.name, style: T.title),
-              subtitle: Text(p.role, style: T.caption),
-              trailing: RadioDot(p.name == delegate),
-              onTap: () {
-                setState(() => delegate = p.name);
-                Navigator.pop(ctx);
-              },
+          if (colleagues.isNotEmpty)
+            for (final c in colleagues)
+              ListTile(
+                contentPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
+                leading: Avatar(c['initials']?.toString() ?? 'RK'),
+                title: Text(c['full_name']?.toString() ?? '', style: T.title),
+                subtitle: Text('${c['job_title'] ?? ''} · ${c['division'] ?? ''}', style: T.caption),
+                trailing: RadioDot(c['full_name'] == delegate),
+                onTap: () {
+                  setState(() => delegate = c['full_name']?.toString() ?? delegate);
+                  Navigator.pop(ctx);
+                },
+              )
+          else
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 8, 20, 16),
+              child: Text('Belum ada rekan kerja lain yang terdaftar.', style: T.caption),
             ),
           gap12,
         ]),
       );
 
-  void startUpload() {
-    setState(() => upload = 0);
-    timer = Timer.periodic(const Duration(milliseconds: 60), (t) {
-      setState(() => upload = (upload ?? 0) + .04);
-      if (upload! >= 1) {
-        t.cancel();
-        setState(() {
-          upload = null;
-          file = type == LeaveType.dinas ? 'Surat tugas kantor.pdf' : 'Surat dokter Klinik Medika.jpg';
-        });
+  Future<void> startUpload() async {
+    setState(() => upload = 0.2);
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'docx'],
+      );
+      if (result.isEmpty) {
+        if (mounted) setState(() => upload = null);
+        return;
       }
-    });
+      final picked = result.first;
+      List<int>? bytes;
+      if (picked.path != null) {
+        bytes = await File(picked.path!).readAsBytes();
+      }
+      if (!mounted) return;
+      setState(() {
+        upload = null;
+        file = picked.name;
+        fileBytes = bytes;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() => upload = null);
+        toast(context, 'Gagal memilih file lampiran.');
+      }
+    }
   }
 
   void next() {
     setState(() => tried = true);
     if (errors.isNotEmpty || overQuota) return;
+    final myName = app.profile?.employee.fullName ?? 'Saya';
+    final mgrName = app.profile?.manager != null ? 'Atasan · ${app.profile!.manager!.fullName}' : 'Atasan Langsung';
+    final myPerson = Person(
+      myName,
+      app.profile?.employee.jobTitle ?? 'Karyawan',
+      app.profile?.employee.division?.name ?? 'Operasional',
+      app.profile?.employee.employeeNumber ?? 'EMP-001',
+    );
     push(
       context,
       LeavePreview(
@@ -317,15 +444,21 @@ class _LeaveFormState extends State<LeaveForm> {
           note: '',
           reason: reason.text.trim(),
           file: file,
+          who: myPerson,
           steps: [
-            ('Diajukan Rina Pratiwi', '${tglPendek(app.now)}, ${hm(app.now)}', null),
-            ('Atasan · Dimas Ardiansyah', 'Menunggu', Tone.warning),
-            ('HR · Sari Wulandari', 'Menunggu', null),
+            ('Diajukan $myName', '${tglPendek(app.now)}, ${hm(app.now)}', null),
+            (mgrName, 'Menunggu', Tone.warning),
+            ('HR', 'Menunggu', null),
           ],
-          extra: type == LeaveType.tahunan ? 'Sisa cuti 9 dari 12 hari, setelah ini ${9 - days}' : (type == LeaveType.sakit ? 'Sakit tidak memotong cuti tahunan' : null),
+          extra: type == LeaveType.tahunan ? 'Sisa cuti ${(remainingQuota - days).clamp(0, 99)} hari setelah disetujui' : (type == LeaveType.sakit ? 'Sakit tidak memotong cuti tahunan' : null),
         ),
+        start: start,
+        end: end,
+        days: days,
         delegate: delegate,
         contact: contact,
+        attachmentBytes: fileBytes,
+        attachmentName: file,
       ),
     );
   }
@@ -343,7 +476,7 @@ class _LeaveFormState extends State<LeaveForm> {
           gap12,
         ],
         if (overQuota) ...[
-          Banner2('Kuota cuti tidak cukup', body: 'Kamu mengajukan $days hari, sisa cuti tinggal 9 hari. Kurangi tanggal atau pilih Izin.', tone: Tone.danger, icon: LucideIcons.circleX),
+          Banner2('Kuota cuti tidak cukup', body: 'Kamu mengajukan $days hari, sisa cuti tinggal $remainingQuota hari. Kurangi tanggal atau pilih Izin.', tone: Tone.danger, icon: LucideIcons.circleX),
           gap12,
         ],
         AppCard(
@@ -429,9 +562,23 @@ class _LeaveFormState extends State<LeaveForm> {
 // ---------------------------------------------------------------- preview, letter, sent
 
 class LeavePreview extends StatefulWidget {
-  const LeavePreview(this.req, {super.key, required this.delegate, required this.contact});
+  const LeavePreview(
+    this.req, {
+    super.key,
+    required this.delegate,
+    required this.contact,
+    this.start,
+    this.end,
+    this.days = 1,
+    this.attachmentBytes,
+    this.attachmentName,
+  });
   final LeaveReq req;
   final String delegate, contact;
+  final DateTime? start, end;
+  final int days;
+  final List<int>? attachmentBytes;
+  final String? attachmentName;
   @override
   State<LeavePreview> createState() => _LeavePreviewState();
 }
@@ -441,12 +588,87 @@ class _LeavePreviewState extends State<LeavePreview> {
 
   Future<void> send() async {
     setState(() => busy = true);
-    await Future.delayed(const Duration(milliseconds: 900));
-    if (!mounted) return;
-    app.leaves.insert(0, widget.req);
-    app.approvals.insert(0, widget.req);
-    app.touch();
-    Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => LeaveSent(widget.req)), (r) => r.isFirst);
+    try {
+      if (Api.isAuthenticated && widget.start != null && widget.end != null) {
+        String reqType;
+        String? category;
+        String? specialReason;
+
+        switch (widget.req.type) {
+          case LeaveType.tahunan:
+            reqType = 'cuti';
+            category = 'tahunan';
+            break;
+          case LeaveType.khusus:
+            reqType = 'cuti';
+            category = 'khusus';
+            specialReason = 'menikah';
+            break;
+          case LeaveType.sakit:
+            reqType = 'izin';
+            category = 'sakit';
+            break;
+          case LeaveType.dinas:
+            reqType = 'izin';
+            category = 'dinas_luar';
+            break;
+          case LeaveType.izin:
+            reqType = 'izin';
+            category = 'pribadi';
+            break;
+        }
+
+        final s = widget.start!;
+        final e = widget.end!;
+        final startStr = '${s.year.toString().padLeft(4, '0')}-${s.month.toString().padLeft(2, '0')}-${s.day.toString().padLeft(2, '0')}';
+        final endStr = '${e.year.toString().padLeft(4, '0')}-${e.month.toString().padLeft(2, '0')}-${e.day.toString().padLeft(2, '0')}';
+
+        final created = await Api.createAdministrativeRequest({
+          'request_type': reqType,
+          'category': category,
+          if (specialReason != null) 'special_reason': specialReason,
+          'start_date': startStr,
+          'end_date': endStr,
+          'day_count': widget.days.toDouble(),
+          'reason': widget.req.reason,
+          if (widget.req.file != null && widget.req.type == LeaveType.sakit) 'has_doctor_note': true,
+          if (widget.req.file != null && widget.req.type == LeaveType.dinas) 'has_assignment_letter': true,
+        });
+        final reqId = created.id;
+        if (reqId > 0 && widget.attachmentBytes != null && widget.attachmentName != null) {
+          final kind = widget.req.type == LeaveType.sakit
+              ? 'doctor_note'
+              : (widget.req.type == LeaveType.dinas ? 'assignment_letter' : 'other');
+          try {
+            await Api.uploadRequestAttachment(
+              reqId,
+              bytes: widget.attachmentBytes!,
+              filename: widget.attachmentName!,
+              kind: kind,
+            );
+          } catch (_) {}
+        }
+        await app.fetchRequests();
+        await app.fetchAttendanceSummary();
+      } else {
+        await Future.delayed(const Duration(milliseconds: 600));
+      }
+
+      if (!mounted) return;
+      app.leaves.insert(0, widget.req);
+      app.approvals.insert(0, widget.req);
+      app.touch();
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => LeaveSent(widget.req)),
+        (r) => r.isFirst,
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => busy = false);
+        final msg = e is ApiError ? e.message : 'Gagal mengirim pengajuan';
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    }
   }
 
   @override
@@ -466,7 +688,7 @@ class _LeavePreviewState extends State<LeavePreview> {
 }
 
 class Letter extends StatelessWidget {
-  const Letter(this.r, {super.key, this.delegate = 'Budi Santoso', this.contact = '0812 3456 7821'});
+  const Letter(this.r, {super.key, this.delegate = '-', this.contact = '-'});
   final LeaveReq r;
   final String delegate, contact;
 
@@ -496,14 +718,14 @@ class Letter extends StatelessWidget {
           gap12,
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('PT Sinar Metrik Nusantara', style: T.title),
-              Text('Jl. Magelang Km 5, Sleman, Yogyakarta', style: T.small),
+              Text('HadirMetrik', style: T.title),
+              Text('Surat Pengajuan Resmi Karyawan', style: T.small),
             ]),
           ),
         ]),
         const Padding(padding: EdgeInsets.symmetric(vertical: 14), child: Divider(thickness: 1.5, color: C.text)),
         Center(child: Text(title, textAlign: TextAlign.center, style: T.h3.copyWith(letterSpacing: .5))),
-        Center(child: Text('Nomor: 041/HM-SMN/X/2026', style: T.small)),
+        Center(child: Text('Ref: HM/${app.now.year}/${app.now.month.toString().padLeft(2, '0')}', style: T.small)),
         gap16,
         Text('Yang bertanda tangan di bawah ini:', style: T.body),
         gap8,
@@ -529,7 +751,7 @@ class Letter extends StatelessWidget {
         Align(
           alignment: Alignment.centerRight,
           child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            Text('Sleman, 7 Oktober 2026', style: T.caption),
+            Text('${app.now.day} ${bulan[app.now.month - 1]} ${app.now.year}', style: T.caption),
             gap8,
             Row(mainAxisSize: MainAxisSize.min, children: [const Icon(LucideIcons.badgeCheck, size: 16, color: C.accent), gap4, Text('Ditandatangani digital', style: T.small.copyWith(color: C.accent))]),
             gap4,
@@ -562,7 +784,7 @@ class LeaveSent extends StatelessWidget {
               gap24,
               Text('Pengajuan ${r.type.label.toLowerCase()} terkirim', textAlign: TextAlign.center, style: T.h1),
               gap8,
-              Text('Dimas Ardiansyah akan meninjau lebih dulu, lalu diteruskan ke HR. Kamu akan dapat notifikasi setiap ada perubahan.', textAlign: TextAlign.center, style: T.body),
+              Text('${app.profile?.manager?.fullName ?? "Atasan"} akan meninjau lebih dulu, lalu diteruskan ke HR. Kamu akan dapat notifikasi setiap ada perubahan.', textAlign: TextAlign.center, style: T.body),
               gap24,
               AppCard(child: Divided([InfoRow('Jenis', r.type.label, icon: r.type.icon), InfoRow('Tanggal', r.range, icon: LucideIcons.calendar), const InfoRow('Status', 'Menunggu atasan', icon: LucideIcons.hourglass, valueColor: C.warningText)])),
               const Spacer(),

@@ -24,22 +24,52 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent));
   try {
-    final initial = await AppLinks().getInitialLink();
-    final token = initial == null ? null : InvitationLink.tokenFrom(initial);
-    if (token != null) DeepLink.remember(token);
+    final baseToken = InvitationLink.tokenFrom(Uri.base);
+    if (baseToken != null) {
+      DeepLink.remember(baseToken);
+    } else {
+      final initial = await AppLinks().getInitialLink();
+      final token = initial == null ? null : InvitationLink.tokenFrom(initial);
+      if (token != null) DeepLink.remember(token);
+    }
   } catch (_) {
     // Deep links are unavailable on this platform; start normally.
   }
+
+  // Interceptor if an active token is rejected by the server (401)
+  Api.onUnauthorized = () {
+    final nav = navigatorKey.currentState;
+    if (nav != null && Api.token == null) {
+      nav.pushAndRemoveUntil(fadeRoute(const Login()), (_) => false);
+    }
+  };
+
+  // Restore previous session from secure storage (DoD M1)
+  bool sessionRestored = false;
+  if (!DeepLink.hasPending) {
+    try {
+      final me = await Api.restoreSession();
+      if (me != null) {
+        sessionRestored = true;
+        final roleStr = me['role']?.toString();
+        final isHr = roleStr == 'hr' || roleStr == 'admin';
+        await app.login(isHr ? Role.hr : Role.karyawan);
+        unawaited(app.fetchProfile());
+      }
+    } catch (_) {}
+  }
+
   // Restore queued attendance and today's clock state before the first frame.
   // Syncing waits until login supplies a token.
   await app.restoreOfflineState();
-  runApp(const HadirMetrik());
+  runApp(HadirMetrik(sessionRestored: sessionRestored));
 }
 
 final navigatorKey = GlobalKey<NavigatorState>();
 
 class HadirMetrik extends StatefulWidget {
-  const HadirMetrik({super.key});
+  const HadirMetrik({super.key, this.sessionRestored = false});
+  final bool sessionRestored;
 
   @override
   State<HadirMetrik> createState() => _HadirMetrikState();
@@ -97,7 +127,9 @@ class _HadirMetrikState extends State<HadirMetrik> {
         ),
         // A cold-start invitation link goes straight to the password step: the
         // link itself is the credential, so no login is needed first.
-        home: DeepLink.hasPending ? const InvitationSetPassword() : const Splash(),
+        home: DeepLink.hasPending
+            ? const InvitationSetPassword()
+            : (widget.sessionRestored ? const Shell() : const Splash()),
       );
 }
 

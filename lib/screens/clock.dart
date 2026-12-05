@@ -4,6 +4,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../state.dart';
 import '../theme.dart';
 import '../widgets.dart';
+import 'clock_camera.dart';
 
 void startClock(BuildContext context) {
   if (app.onLeave) {
@@ -13,8 +14,11 @@ void startClock(BuildContext context) {
   if (app.dayDone) {
     return toast(context, 'Absen hari ini sudah lengkap.', aboveNav: true);
   }
-  Navigator.of(context, rootNavigator: true)
-      .push(MaterialPageRoute(builder: (_) => const ClockScreen()));
+  Navigator.of(context, rootNavigator: true).push(
+    MaterialPageRoute(
+      builder: (_) => ClockCameraScreen(isClockOut: app.clockIn != null),
+    ),
+  );
 }
 
 class ClockScreen extends StatelessWidget {
@@ -45,10 +49,16 @@ class ClockScreen extends StatelessWidget {
             ],
             gap16,
             Btn(
-              app.clockIn == null ? 'Masuk Sekarang' : 'Keluar Sekarang',
-              icon: app.clockIn == null ? LucideIcons.logIn : LucideIcons.logOut,
+              app.clockIn == null ? 'Masuk (Verifikasi Wajah)' : 'Keluar (Verifikasi Wajah)',
+              icon: LucideIcons.scanFace,
               busy: app.clockBusy,
-              onTap: app.clockBusy ? null : () => app.recordClock(),
+              onTap: app.clockBusy
+                  ? null
+                  : () => Navigator.of(context, rootNavigator: true).push(
+                        MaterialPageRoute(
+                          builder: (_) => ClockCameraScreen(isClockOut: app.clockIn != null),
+                        ),
+                      ),
             ),
             gap12,
             Text('Status: ${app.clockIn == null ? 'Belum masuk' : app.clockOut == null ? 'Masuk (belum keluar)' : 'Selesai'}', style: T.caption),

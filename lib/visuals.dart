@@ -2,6 +2,8 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
 
 import 'theme.dart';
 
@@ -27,38 +29,45 @@ class Bars extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final max = values.reduce(math.max);
+    if (values.isEmpty || labels.isEmpty) return const SizedBox.shrink();
+    final rawMax = values.fold<double>(0.0, (m, v) => math.max(m, v.isFinite ? v : 0.0));
+    final max = rawMax <= 0 ? 1.0 : rawMax;
+    final count = math.min(values.length, labels.length);
+
     return SizedBox(
       height: height + 24 + (valueLabels == null ? 0 : 18),
       child: TweenAnimationBuilder<double>(
         tween: Tween(begin: 0, end: 1),
         duration: const Duration(milliseconds: 600),
         curve: Curves.easeOutCubic,
-        builder: (context, t, _) => Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-          for (var i = 0; i < values.length; i++)
-            Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: onTap == null ? null : () => onTap!(i),
-                child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
-                  if (valueLabels != null)
-                    Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(valueLabels![i], style: T.small.copyWith(color: C.text, fontWeight: FontWeight.w600))),
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    margin: const EdgeInsets.symmetric(horizontal: 4),
-                    height: math.max(4, height * t * values[i] / max),
-                    decoration: BoxDecoration(
-                      color: colors?[i] ?? (i == highlight ? hiColor : color),
-                      borderRadius: BorderRadius.circular(6),
-                      border: selected == i ? Border.all(color: C.text, width: 1.5) : null,
+        builder: (context, t, _) {
+          final animT = t.isFinite ? t : 1.0;
+          return Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            for (var i = 0; i < count; i++)
+              Expanded(
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onTap == null ? null : () => onTap!(i),
+                  child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+                    if (valueLabels != null && i < valueLabels!.length)
+                      Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(valueLabels![i], style: T.small.copyWith(color: C.text, fontWeight: FontWeight.w600), maxLines: 1)),
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 200),
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      height: math.max(4.0, rawMax <= 0 ? 6.0 : (height * animT * ((i < values.length && values[i].isFinite && values[i] > 0) ? values[i] : 0.0) / max)),
+                      decoration: BoxDecoration(
+                        color: colors != null && i < colors!.length ? colors![i] : (i == highlight ? hiColor : color),
+                        borderRadius: BorderRadius.circular(6),
+                        border: selected == i ? Border.all(color: C.text, width: 1.5) : null,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(labels[i], style: T.small, maxLines: 1),
-                ]),
+                    const SizedBox(height: 8),
+                    Text(labels[i], style: T.small, maxLines: 1),
+                  ]),
+                ),
               ),
-            ),
-        ]),
+          ]);
+        },
       ),
     );
   }
@@ -70,15 +79,24 @@ class StackBar extends StatelessWidget {
   final List<(double, Color)> parts;
   final double height;
   @override
-  Widget build(BuildContext context) => Row(children: [
-        for (var i = 0; i < parts.length; i++) ...[
-          if (i > 0) const SizedBox(width: 3),
-          Expanded(
-            flex: (parts[i].$1 * 1000).round(),
-            child: Container(height: height, decoration: BoxDecoration(color: parts[i].$2, borderRadius: BorderRadius.circular(height))),
-          ),
-        ],
-      ]);
+  Widget build(BuildContext context) {
+    final valid = parts.where((p) => p.$1 > 0).toList();
+    if (valid.isEmpty) {
+      return Container(
+        height: height,
+        decoration: BoxDecoration(color: const Color(0xFFE5E7EB), borderRadius: BorderRadius.circular(height)),
+      );
+    }
+    return Row(children: [
+      for (var i = 0; i < valid.length; i++) ...[
+        if (i > 0) const SizedBox(width: 3),
+        Expanded(
+          flex: math.max(1, (valid[i].$1 * 1000).round()),
+          child: Container(height: height, decoration: BoxDecoration(color: valid[i].$2, borderRadius: BorderRadius.circular(height))),
+        ),
+      ],
+    ]);
+  }
 }
 
 // ---------------------------------------------------------------- lines
@@ -133,7 +151,8 @@ class _LinePainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final left = c.yTicks.isEmpty ? 0.0 : 24.0;
     final w = size.width - left - 6, h = size.height - 8;
-    Offset p(int i, double v) => Offset(left + 3 + w * i / (c.count - 1), 4 + h * (1 - (v - c.min) / (c.max - c.min)));
+    final span = (c.max - c.min) <= 0 ? 1.0 : (c.max - c.min);
+    Offset p(int i, double v) => Offset(left + 3 + (c.count > 1 ? w * i / (c.count - 1) : 0.0), 4 + h * (1 - (v - c.min) / span));
 
     final grid = Paint()
       ..color = C.border
@@ -257,113 +276,313 @@ class MapPin {
   final double size;
 }
 
-/// Stylised street map with geofence; stands in for a real map tile layer.
+class GeoPin {
+  const GeoPin(this.lat, this.lng, this.color, {this.label, this.size = 14});
+  final double lat;
+  final double lng;
+  final Color color;
+  final String? label;
+  final double size;
+}
+
+/// Real interactive OpenStreetMap GPS map with geofence circle (in meters)
+/// and real GPS markers.
 class MapBox extends StatelessWidget {
-  const MapBox({super.key, this.height = 160, this.radius = 16, this.fence = true, this.fenceSize = .34, this.pins = const [], this.dashedFence = false, this.center = Alignment.center});
+  const MapBox({
+    super.key,
+    this.height = 160,
+    this.radius = 16,
+    this.fence = true,
+    this.fenceSize = .34,
+    this.pins = const [],
+    this.dashedFence = false,
+    this.center = Alignment.center,
+    this.latitude,
+    this.longitude,
+    this.fenceRadiusM = 100,
+    this.geoPins = const [],
+    this.zoom = 16.0,
+    this.interactive = true,
+  });
+
   final double height, radius, fenceSize;
   final bool fence, dashedFence;
   final List<MapPin> pins;
   final Alignment center;
+  final double? latitude;
+  final double? longitude;
+  final double fenceRadiusM;
+  final List<GeoPin> geoPins;
+  final double zoom;
+  final bool interactive;
+
+  static const _defaultLat = -7.7956;
+  static const _defaultLng = 110.3695;
+
   @override
-  Widget build(BuildContext context) => ClipRRect(
-        borderRadius: BorderRadius.circular(radius),
-        child: SizedBox(
-          height: height,
-          width: double.infinity,
-          child: RepaintBoundary(child: CustomPaint(painter: _MapPainter(this))),
+  Widget build(BuildContext context) {
+    final centerLat = latitude ?? (geoPins.isNotEmpty ? geoPins.first.lat : _defaultLat);
+    final centerLng = longitude ?? (geoPins.isNotEmpty ? geoPins.first.lng : _defaultLng);
+    final centerPt = LatLng(centerLat, centerLng);
+
+    final markers = <Marker>[
+      if (fence)
+        Marker(
+          point: centerPt,
+          width: 24,
+          height: 24,
+          child: Container(
+            decoration: BoxDecoration(
+              color: C.text,
+              shape: BoxShape.circle,
+              border: Border.all(color: Colors.white, width: 3),
+              boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+            ),
+          ),
         ),
-      );
-}
+      for (final p in geoPins)
+        Marker(
+          point: LatLng(p.lat, p.lng),
+          width: p.label != null ? 44 : p.size + 10,
+          height: p.label != null ? 36 : p.size + 10,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Container(
+                width: p.size,
+                height: p.size,
+                decoration: BoxDecoration(
+                  color: p.color,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white, width: 2.5),
+                  boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 4)],
+                ),
+              ),
+              if (p.label != null && p.label!.isNotEmpty)
+                Container(
+                  margin: const EdgeInsets.only(top: 2),
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.92),
+                    borderRadius: BorderRadius.circular(4),
+                    boxShadow: const [BoxShadow(color: Colors.black12, blurRadius: 2)],
+                  ),
+                  child: Text(
+                    p.label!,
+                    style: const TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: C.text),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+          ),
+        ),
+    ];
 
-class _MapPainter extends CustomPainter {
-  _MapPainter(this.m);
-  final MapBox m;
-
-  @override
-  void paint(Canvas canvas, Size s) {
-    canvas.drawRect(Offset.zero & s, Paint()..color = const Color(0xFFE6EAE3));
-    final block = Paint()..color = const Color(0xFFDDE2D9);
-    final rnd = math.Random(7);
-    for (var i = 0; i < 14; i++) {
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(Rect.fromLTWH(rnd.nextDouble() * s.width, rnd.nextDouble() * s.height, 30 + rnd.nextDouble() * 60, 20 + rnd.nextDouble() * 40), const Radius.circular(4)),
-        block,
-      );
-    }
-    final road = Paint()
-      ..color = Colors.white
-      ..strokeWidth = 9
-      ..strokeCap = StrokeCap.round;
-    final thin = Paint()
-      ..color = Colors.white
-      ..strokeWidth = 5;
-    canvas.drawLine(Offset(0, s.height * .32), Offset(s.width, s.height * .22), road);
-    canvas.drawLine(Offset(s.width * .62, 0), Offset(s.width * .5, s.height), road);
-    canvas.drawLine(Offset(0, s.height * .78), Offset(s.width, s.height * .86), thin);
-    canvas.drawLine(Offset(s.width * .18, 0), Offset(s.width * .26, s.height), thin);
-    canvas.drawLine(Offset(s.width * .85, 0), Offset(s.width * .92, s.height), thin);
-
-    final c = m.center.alongSize(s);
-    if (m.fence) {
-      final r = s.shortestSide * m.fenceSize;
-      canvas.drawCircle(c, r, Paint()..color = C.accent.withValues(alpha: .14));
-      final stroke = Paint()
-        ..color = C.accent
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2;
-      if (m.dashedFence) {
-        _dash(canvas, Path()..addOval(Rect.fromCircle(center: c, radius: r)), stroke, 6, 5);
-      } else {
-        canvas.drawCircle(c, r, stroke);
-      }
-      canvas.drawCircle(c, 11, Paint()..color = Colors.white);
-      canvas.drawCircle(c, 8, Paint()..color = C.text);
-    }
-    for (final p in m.pins) {
-      final o = p.at.alongSize(s);
-      canvas.drawCircle(o, p.size / 2 + 3, Paint()..color = Colors.white);
-      canvas.drawCircle(o, p.size / 2, Paint()..color = p.color);
-    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(radius),
+      child: SizedBox(
+        height: height,
+        width: double.infinity,
+        child: ColoredBox(
+          color: const Color(0xFFE6EAE3),
+          child: FlutterMap(
+            key: ValueKey('$centerLat,$centerLng,$fenceRadiusM,${geoPins.length}'),
+            options: MapOptions(
+              initialCenter: centerPt,
+              initialZoom: zoom,
+              interactionOptions: InteractionOptions(
+                flags: interactive ? InteractiveFlag.all : InteractiveFlag.none,
+              ),
+            ),
+            children: [
+              TileLayer(
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                userAgentPackageName: 'com.hadirmetrik.app',
+              ),
+              if (fence && fenceRadiusM > 0)
+                CircleLayer(
+                  circles: [
+                    CircleMarker(
+                      point: centerPt,
+                      radius: fenceRadiusM,
+                      useRadiusInMeter: true,
+                      color: C.accent.withValues(alpha: 0.16),
+                      borderColor: C.accent,
+                      borderStrokeWidth: 2,
+                    ),
+                  ],
+                ),
+              MarkerLayer(markers: markers),
+            ],
+          ),
+        ),
+      ),
+    );
   }
-
-  @override
-  bool shouldRepaint(_MapPainter o) => o.m != m;
 }
 
 // ---------------------------------------------------------------- face
 
-/// Neutral face silhouette standing in for the camera preview.
+/// Futuristic Biometric Face Preview (Apple Face ID style).
 class FaceArt extends StatelessWidget {
-  const FaceArt({super.key, this.blur = false});
+  const FaceArt({
+    super.key,
+    this.blur = false,
+    this.angle = 0,
+    this.scanProgress = 0.5,
+    this.isOverlay = false,
+  });
   final bool blur;
+  final int angle; // 0: Depan, 1: Kiri, 2: Kanan, 3: Atas, 4: Bawah
+  final double scanProgress;
+  final bool isOverlay;
+
   @override
   Widget build(BuildContext context) {
-    final art = CustomPaint(painter: _FacePainter(), size: Size.infinite);
+    final art = CustomPaint(
+      painter: _FacePainter(angle: angle, scanProgress: scanProgress, isOverlay: isOverlay),
+      size: Size.infinite,
+    );
     return blur ? ImageFiltered(imageFilter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6), child: art) : art;
   }
 }
 
 class _FacePainter extends CustomPainter {
+  _FacePainter({this.angle = 0, this.scanProgress = 0.5, this.isOverlay = false});
+  final int angle;
+  final double scanProgress;
+  final bool isOverlay;
+
   @override
   void paint(Canvas canvas, Size s) {
     final w = s.width, h = s.height;
-    canvas.drawRect(Offset.zero & s, Paint()..color = const Color(0xFF3B4A37));
-    // hair
-    canvas.drawOval(Rect.fromCenter(center: Offset(w / 2, h * .42), width: w * .78, height: h * .74), Paint()..color = const Color(0xFF2A211C));
-    // shoulders
-    canvas.drawOval(Rect.fromCenter(center: Offset(w / 2, h * 1.06), width: w * 1.1, height: h * .42), Paint()..color = const Color(0xFF55473F));
-    // neck
-    canvas.drawRect(Rect.fromCenter(center: Offset(w / 2, h * .8), width: w * .26, height: h * .2), Paint()..color = const Color(0xFFB98468));
-    // face
-    final face = Rect.fromCenter(center: Offset(w / 2, h * .48), width: w * .6, height: h * .62);
-    canvas.drawOval(
-      face,
-      Paint()..shader = const RadialGradient(colors: [Color(0xFFDDAA8C), Color(0xFFB98468)], radius: .7).createShader(face),
-    );
+
+    if (!isOverlay) {
+      // 1. Deep space biometric gradient background
+      final bgRect = Offset.zero & s;
+      final bgPaint = Paint()
+        ..shader = const RadialGradient(
+          colors: [Color(0xFF1E321C), Color(0xFF0F1A0E), Color(0xFF070D06)],
+          radius: 0.9,
+        ).createShader(bgRect);
+      canvas.drawRect(bgRect, bgPaint);
+    }
+
+    // Dynamic head tilt offsets based on current angle (iPhone Face ID simulation)
+    // 0: Depan, 1: Kiri, 2: Kanan, 3: Atas, 4: Bawah
+    final double offsetX = angle == 1 ? -w * 0.16 : (angle == 2 ? w * 0.16 : 0.0);
+    final double offsetY = angle == 3 ? -h * 0.12 : (angle == 4 ? h * 0.12 : 0.0);
+    final double rotZ = angle == 1 ? -0.06 : (angle == 2 ? 0.06 : 0.0);
+
+    canvas.save();
+    canvas.translate(w / 2 + offsetX, h * 0.48 + offsetY);
+    canvas.rotate(rotZ);
+
+    // 2. Head contour silhouette (glowing Apple-style mesh)
+    final headRect = Rect.fromCenter(center: Offset.zero, width: w * 0.58, height: h * 0.54);
+    final headPath = Path()..addOval(headRect);
+
+    if (!isOverlay) {
+      // Subtle head fill
+      final headFill = Paint()
+        ..shader = RadialGradient(
+          colors: [
+            const Color(0xFF354E30).withValues(alpha: 0.4),
+            const Color(0xFF1C2D1A).withValues(alpha: 0.8),
+          ],
+        ).createShader(headRect);
+      canvas.drawPath(headPath, headFill);
+    }
+
+    // Biometric contour outline
+    final headStroke = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = isOverlay ? 2.5 : 2.0
+      ..color = const Color(0xFF30D158).withValues(alpha: isOverlay ? 0.85 : 0.6);
+    canvas.drawPath(headPath, headStroke);
+
+    // 3. Biometric landmark matrix (Face ID tracking nodes)
+    final eyeOffsetX = angle == 1 ? -6.0 : (angle == 2 ? 6.0 : 0.0);
+    final points = <Offset>[
+      // Eyebrows
+      Offset(-w * 0.16 + eyeOffsetX, -h * 0.11),
+      Offset(-w * 0.07 + eyeOffsetX, -h * 0.13),
+      Offset(w * 0.07 + eyeOffsetX, -h * 0.13),
+      Offset(w * 0.16 + eyeOffsetX, -h * 0.11),
+      // Eyes
+      Offset(-w * 0.12 + eyeOffsetX, -h * 0.07),
+      Offset(w * 0.12 + eyeOffsetX, -h * 0.07),
+      // Nose bridge and tip
+      Offset(eyeOffsetX * 1.5, -h * 0.04),
+      Offset(eyeOffsetX * 1.8, h * 0.02),
+      // Cheekbones
+      Offset(-w * 0.20 + eyeOffsetX * 0.5, h * 0.02),
+      Offset(w * 0.20 + eyeOffsetX * 0.5, h * 0.02),
+      // Mouth
+      Offset(-w * 0.08 + eyeOffsetX * 1.2, h * 0.11),
+      Offset(eyeOffsetX * 1.5, h * 0.10),
+      Offset(w * 0.08 + eyeOffsetX * 1.2, h * 0.11),
+      Offset(eyeOffsetX * 1.5, h * 0.14),
+      // Chin
+      Offset(eyeOffsetX * 1.8, h * 0.22),
+    ];
+
+    final meshPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = isOverlay ? 1.5 : 1.0
+      ..color = const Color(0xFF2DD4BF).withValues(alpha: isOverlay ? 0.65 : 0.35);
+
+    void line(int a, int b) {
+      if (a < points.length && b < points.length) {
+        canvas.drawLine(points[a], points[b], meshPaint);
+      }
+    }
+
+    line(0, 1); line(1, 2); line(2, 3);
+    line(0, 4); line(1, 6); line(2, 6); line(3, 5);
+    line(4, 6); line(5, 6);
+    line(6, 7);
+    line(4, 8); line(5, 9);
+    line(8, 10); line(9, 12);
+    line(7, 10); line(7, 11); line(7, 12);
+    line(10, 11); line(11, 12); line(10, 13); line(12, 13);
+    line(10, 14); line(12, 14); line(13, 14);
+
+    final dotPaint = Paint()..color = const Color(0xFF34C759);
+    final dotGlow = Paint()..color = const Color(0xFF2DD4BF).withValues(alpha: isOverlay ? 0.8 : 0.5);
+    for (final pt in points) {
+      canvas.drawCircle(pt, 3.5, dotGlow);
+      canvas.drawCircle(pt, 1.8, dotPaint);
+    }
+
+    canvas.restore();
+
+    // 4. Sweeping biometric scanning laser beam
+    final beamY = h * (0.15 + 0.70 * scanProgress);
+    final beamRect = Rect.fromLTWH(w * 0.15, beamY - 14, w * 0.7, 28);
+    final beamPaint = Paint()
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          const Color(0xFF30D158).withValues(alpha: 0.0),
+          const Color(0xFF34C759).withValues(alpha: isOverlay ? 0.75 : 0.55),
+          const Color(0xFF30D158).withValues(alpha: 0.0),
+        ],
+      ).createShader(beamRect);
+    canvas.drawRect(beamRect, beamPaint);
+
+    final linePaint = Paint()
+      ..color = const Color(0xFF2DD4BF)
+      ..strokeWidth = isOverlay ? 2.5 : 2.0;
+    canvas.drawLine(Offset(w * 0.16, beamY), Offset(w * 0.84, beamY), linePaint);
   }
 
   @override
-  bool shouldRepaint(_) => false;
+  bool shouldRepaint(_FacePainter o) =>
+      o.angle != angle || o.scanProgress != scanProgress || o.isOverlay != isOverlay;
 }
 
 enum OvalState { searching, valid, failed }
@@ -371,21 +590,54 @@ enum OvalState { searching, valid, failed }
 /// Camera-style oval: face art inside, dashed/solid border, optional
 /// segmented progress ring (face enrollment).
 class FaceOval extends StatelessWidget {
-  const FaceOval({super.key, this.width = 250, this.state = OvalState.searching, this.segments = 0, this.done = 0, this.active, this.blur = false, this.child});
+  const FaceOval({
+    super.key,
+    this.width = 250,
+    this.state = OvalState.searching,
+    this.segments = 0,
+    this.done = 0,
+    this.active,
+    this.blur = false,
+    this.angle = 0,
+    this.scanProgress = 0.5,
+    this.cameraWidget,
+    this.child,
+  });
   final double width;
   final OvalState state;
   final int segments, done;
   final int? active;
   final bool blur;
+  final int angle;
+  final double scanProgress;
+  final Widget? cameraWidget;
   final Widget? child;
+
   @override
   Widget build(BuildContext context) {
     final h = width * 1.3;
+    final hasCamera = cameraWidget != null;
     return SizedBox(
       width: width + 28,
       height: h + 28,
       child: Stack(alignment: Alignment.center, children: [
-        ClipOval(child: SizedBox(width: width, height: h, child: FaceArt(blur: blur))),
+        ClipOval(
+          child: SizedBox(
+            width: width,
+            height: h,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (hasCamera)
+                  cameraWidget!
+                else
+                  FaceArt(blur: blur, angle: angle, scanProgress: scanProgress),
+                if (hasCamera)
+                  FaceArt(blur: blur, angle: angle, scanProgress: scanProgress, isOverlay: true),
+              ],
+            ),
+          ),
+        ),
         Positioned.fill(child: CustomPaint(painter: _OvalPainter(state, segments, done, active))),
         ?child,
       ]),
@@ -401,27 +653,51 @@ class _OvalPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size s) {
-    final inner = Rect.fromLTWH(14, 14, s.width - 28, s.height - 28);
+    final cx = s.width / 2;
+    final cy = s.height / 2;
+    final rx = (s.width - 28) / 2;
+    final ry = (s.height - 28) / 2;
+
     if (segments > 0) {
-      final outer = inner.inflate(8);
-      const gapA = .08;
-      final seg = math.pi * 2 / segments;
-      for (var i = 0; i < segments; i++) {
-        final color = i < done ? const Color(0xFFDCE6CF) : (i == active ? Colors.white : Colors.white.withValues(alpha: .25));
-        canvas.drawArc(
-          outer,
-          -math.pi / 2 + seg * i + gapA / 2,
-          seg - gapA,
-          false,
-          Paint()
-            ..color = color
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 7
-            ..strokeCap = StrokeCap.round,
-        );
+      // Apple Face ID Radial Ticks: 40 ticks radiating outward around the circle/oval
+      const totalTicks = 40;
+      final ticksPerSegment = (totalTicks / segments).round(); // 8 ticks per angle (5 angles total)
+      final completedTicks = (done * ticksPerSegment).clamp(0, totalTicks);
+
+      for (var i = 0; i < totalTicks; i++) {
+        final double theta = (i * 2 * math.pi / totalTicks) - (math.pi / 2);
+        final cosT = math.cos(theta);
+        final sinT = math.sin(theta);
+
+        // Radial tick line extending outward from oval perimeter
+        final innerPt = Offset(cx + (rx + 4) * cosT, cy + (ry + 4) * sinT);
+        final outerPt = Offset(cx + (rx + 15) * cosT, cy + (ry + 15) * sinT);
+
+        final isDone = i < completedTicks;
+        final isActive = active != null && (i >= completedTicks && i < completedTicks + ticksPerSegment);
+
+        final paint = Paint()
+          ..strokeCap = StrokeCap.round
+          ..strokeWidth = isDone ? 4.0 : (isActive ? 3.5 : 2.5)
+          ..color = isDone
+              ? const Color(0xFF34C759) // Apple Face ID Neon Green
+              : (isActive ? Colors.white : Colors.white.withValues(alpha: 0.22));
+
+        canvas.drawLine(innerPt, outerPt, paint);
+      }
+
+      // If all angles completed, draw glowing outer completion ring
+      if (done >= segments) {
+        final ringPaint = Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3.5
+          ..color = const Color(0xFF30D158);
+        canvas.drawOval(Rect.fromCenter(center: Offset(cx, cy), width: (rx + 17) * 2, height: (ry + 17) * 2), ringPaint);
       }
       return;
     }
+
+    final inner = Rect.fromLTWH(14, 14, s.width - 28, s.height - 28);
     final paint = Paint()
       ..style = PaintingStyle.stroke
       ..strokeWidth = 3
