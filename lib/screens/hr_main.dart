@@ -1364,7 +1364,8 @@ class SettingsDetail extends StatefulWidget {
 
 class _SettingsDetailState extends State<SettingsDetail> {
   int tolerance = 1, loc = 0;
-  double radius = 100, face = .80, gps = 30;
+  double radius = 100, face = .45, gps = 30;
+  String _faceDriver = 'onnx_arcface';
   final toggles = <String, bool>{};
   bool _loading = false;
   bool _saving = false;
@@ -1372,6 +1373,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
   List<Map<String, dynamic>> _locations = [];
   List<Map<String, dynamic>> _holidays = [];
 
+  final _extFaceUrlCtrl = TextEditingController();
   final _paydayCtrl = TextEditingController(text: '25');
   final _latePenCtrl = TextEditingController(text: '25000');
   final _absentPenCtrl = TextEditingController(text: '150000');
@@ -1388,6 +1390,7 @@ class _SettingsDetailState extends State<SettingsDetail> {
 
   @override
   void dispose() {
+    _extFaceUrlCtrl.dispose();
     _paydayCtrl.dispose();
     _latePenCtrl.dispose();
     _absentPenCtrl.dispose();
@@ -1410,6 +1413,12 @@ class _SettingsDetailState extends State<SettingsDetail> {
       setState(() {
         tolerance = tolIdx >= 0 ? tolIdx : 1;
         gps = (double.tryParse(s['gps_min_accuracy_m']?.toString() ?? '30') ?? 30).clamp(10, 100);
+        face = (double.tryParse(s['face_verify_threshold']?.toString() ?? '0.45') ?? 0.45).clamp(0.30, 0.85);
+        radius = (double.tryParse(s['geofence_radius_m']?.toString() ?? '100') ?? 100).clamp(20, 200);
+        _faceDriver = s['face_verification_driver']?.toString().trim().isNotEmpty == true
+            ? s['face_verification_driver'].toString().trim()
+            : 'onnx_arcface';
+        _extFaceUrlCtrl.text = s['face_external_api_url']?.toString() ?? '';
         toggles['Verifikasi wajah'] = s['require_face_clock_in'] != 'false';
         toggles['Uji liveness'] = s['require_liveness'] != 'false';
         toggles['Blokir lokasi palsu'] = s['block_mock_location'] != 'false';
@@ -1444,7 +1453,11 @@ class _SettingsDetailState extends State<SettingsDetail> {
       final payload = <String, dynamic>{
         'late_tolerance_minutes': const [0, 5, 10, 15][tolerance],
         'gps_min_accuracy_m': gps.round(),
+        'geofence_radius_m': radius.round(),
         'require_face_clock_in': toggles['Verifikasi wajah'] ?? true,
+        'face_verification_driver': _faceDriver,
+        'face_verify_threshold': face.toStringAsFixed(2),
+        'face_external_api_url': _extFaceUrlCtrl.text.trim(),
         'require_liveness': toggles['Uji liveness'] ?? true,
         'block_mock_location': toggles['Blokir lokasi palsu'] ?? true,
         'block_rooted_device': toggles['Blokir perangkat root atau emulator'] ?? true,
@@ -1621,13 +1634,39 @@ class _SettingsDetailState extends State<SettingsDetail> {
                   ),
             ],
           2 => [
-              tog('Verifikasi wajah', s: 'Wajib setiap clock-in dan clock-out'),
-              tog('Uji liveness', s: 'Kedip atau toleh kepala'),
+              tog('Verifikasi wajah', s: 'Aktifkan/nonaktifkan verifikasi biometrik saat presensi'),
+              tog('Uji liveness', s: 'Deteksi anti-spoofing (foto/layar HP)'),
               tog('Blokir lokasi palsu', s: 'Fake GPS, mock location'),
               tog('Blokir perangkat root atau emulator'),
               tog('Satu akun satu perangkat'),
               gap12,
-              slider('Ambang kecocokan wajah', face, .6, .99, (v) => v.toStringAsFixed(2).replaceAll('.', ','), (x) => face = x),
+              AppCard(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Engine ML Wajah (Plug-and-Play)', style: T.title),
+                  gap4,
+                  const Text('Pilih algoritma bawaan ArcFace, API tim ML, atau matikan sementara.', style: T.small),
+                  gap12,
+                  Wrap(spacing: 8, runSpacing: 8, children: [
+                    for (final (key, label) in const [
+                      ('onnx_arcface', 'ArcFace ONNX'),
+                      ('external_api', 'External ML API'),
+                      ('off', 'Mode OFF'),
+                    ])
+                      Chip2(label, selected: _faceDriver == key, onTap: () => setState(() => _faceDriver = key)),
+                  ]),
+                  if (_faceDriver == 'external_api') ...[
+                    gap12,
+                    Field(
+                      controller: _extFaceUrlCtrl,
+                      label: 'URL Service ML Eksternal',
+                      hint: 'http://127.0.0.1:8002',
+                      icon: LucideIcons.server,
+                    ),
+                  ],
+                ]),
+              ),
+              gap12,
+              slider('Ambang kecocokan wajah (Cosine)', face, .30, .85, (v) => v.toStringAsFixed(2).replaceAll('.', ','), (x) => face = x, div: 11),
               gap12,
               slider('Akurasi GPS minimal', gps, 10, 100, (v) => '${v.round()} m', (x) => gps = x, div: 9),
             ],

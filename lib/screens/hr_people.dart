@@ -766,7 +766,6 @@ class _EmployeeDetailState extends State<EmployeeDetail> {
         await Api.deleteHrEmployee(empId);
       } else {
         app.newEmployees.removeWhere((e) => e.name == p.name || e.id == p.id);
-        employees.removeWhere((e) => e.name == p.name || e.id == p.id);
       }
       if (mounted) {
         toast(context, 'Karyawan ${p.name} berhasil dihapus.', icon: LucideIcons.trash2);

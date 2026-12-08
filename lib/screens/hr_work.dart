@@ -291,12 +291,7 @@ class _CreateTaskState extends State<CreateTask> {
     final divNames = _dbDivisions.isNotEmpty
         ? [for (final d in _dbDivisions) d['name']?.toString() ?? '']
         : divisions;
-    final empList = _dbEmployees.isNotEmpty
-        ? _dbEmployees
-        : [
-            for (final p in employees)
-              {'id': 1, 'full_name': p.name, 'division_id': 1}
-          ];
+    final empList = _dbEmployees;
 
     return Screen(
       header: const TopBar('Buat Tugas'),
